@@ -2,6 +2,7 @@ import React from "react";
 import { Play, Pause } from "lucide-react";
 import { usePlayer } from "../../context/PlayerContext";
 import type { Track } from "../../types/music";
+import { Artwork } from "./Artwork";
 
 interface TrackCardProps {
   track: Track;
@@ -12,7 +13,6 @@ interface TrackCardProps {
 export const TrackCard: React.FC<TrackCardProps> = ({ track, queue, subtitle }) => {
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
   const isCurrent = currentTrack?.id === track.id;
-  const art = track.artworkUrlHD || track.proxiedArtworkUrl || track.artworkUrl;
 
   const handleClick = () => {
     if (isCurrent) {
@@ -29,16 +29,12 @@ export const TrackCard: React.FC<TrackCardProps> = ({ track, queue, subtitle }) 
       className="group text-left w-full min-w-0 overflow-hidden focus:outline-none"
     >
       <div className="relative aspect-square rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-md ring-1 ring-black/5 dark:ring-white/10">
-        {art ? (
-          <img
-            src={art}
-            alt={track.album}
-            loading="lazy"
-            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-          />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-br from-[#FA2D48]/70 to-purple-700/70" />
-        )}
+        <Artwork
+          urls={[track.artworkUrl, track.proxiedArtworkUrl, track.artworkUrlHD]}
+          alt={track.album}
+          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+          fallback={<div className="w-full h-full bg-gradient-to-br from-[#FA2D48]/70 to-purple-700/70" />}
+        />
 
         <div
           className={`absolute inset-0 bg-black/25 flex items-end justify-end p-2.5 transition-opacity duration-200 ${
@@ -85,7 +81,6 @@ function formatDuration(ms: number): string {
 export const TrackRow: React.FC<TrackRowProps> = ({ track, index, queue }) => {
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
   const isCurrent = currentTrack?.id === track.id;
-  const art = track.artworkUrlHD || track.proxiedArtworkUrl || track.artworkUrl;
 
   return (
     <button
@@ -100,11 +95,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({ track, index, queue }) => {
       )}
 
       <div className="w-11 h-11 rounded-lg overflow-hidden bg-zinc-200 dark:bg-zinc-800 shrink-0 relative">
-        {art ? (
-          <img src={art} alt={track.album} loading="lazy" className="w-full h-full object-cover" />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-br from-[#FA2D48]/60 to-indigo-700/60" />
-        )}
+        <Artwork
+          urls={[track.artworkUrl, track.proxiedArtworkUrl]}
+          alt={track.album}
+          className="w-full h-full object-cover"
+          fallback={<div className="w-full h-full bg-gradient-to-br from-[#FA2D48]/60 to-indigo-700/60" />}
+        />
       </div>
 
       <div className="min-w-0 flex-1">

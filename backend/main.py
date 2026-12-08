@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,10 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from lyrics_service import pick_best_lyric_match, resolve_lyrics_multi
 from search_service import (
     _ytm_album_sync,
+    fetch_itunes_json,
     get_artist_profile,
     get_recommendations,
     get_strict_artist_tracks,
@@ -32,8 +36,10 @@ LRCLIB_GET_URL = "https://lrclib.net/api/get"
 LRCLIB_SEARCH_URL = "https://lrclib.net/api/search"
 
 CACHE_TTL_SECONDS = 900.0
-ARTWORK_CACHE_MAX_ENTRIES = 120
-USER_AGENT = "AppleMusicReplica/1.0 (https://github.com/local/appmus)"
+PARTIAL_CACHE_TTL_SECONDS = 30.0
+ARTWORK_CACHE_MAX_ENTRIES = 512
+USER_AGENT = "AppleMusicReplica/1.0 (+https://github.com/ignasiusar/apple-music-replica)"
+STATIC_CATEGORY_ART_PATH = Path(__file__).resolve().parent / "static_category_art.json"
 
 
 class TTLCache:
@@ -54,11 +60,12 @@ class TTLCache:
             return None
         return value
 
-    def set(self, key: str, value: Any) -> None:
+    def set(self, key: str, value: Any, ttl: float | None = None) -> None:
         if len(self._store) >= self._max_entries:
             oldest_key = min(self._store, key=lambda k: self._store[k][0])
             self._store.pop(oldest_key, None)
-        self._store[key] = (time.monotonic() + self._ttl, value)
+        effective_ttl = self._ttl if ttl is None else ttl
+        self._store[key] = (time.monotonic() + effective_ttl, value)
 
 
 class TrackItem(BaseModel):
@@ -128,10 +135,8 @@ def normalize_itunes_item(item: dict[str, Any]) -> dict[str, Any]:
     kind = item.get("kind", "")
     raw_art = item.get("artworkUrl100") or item.get("artworkUrl60") or ""
     art_600 = upscale_artwork(raw_art, 600)
-    art_1000 = upscale_artwork(raw_art, 1000)
     art_1200 = upscale_artwork(raw_art, 1200)
-    art_3000 = upscale_artwork(raw_art, 3000)
-    proxied = f"/api/artwork?url={quote(art_1000, safe='')}" if art_1000 else ""
+    proxied = f"/api/artwork?url={quote(art_600, safe='')}" if art_600 else ""
 
     if wrapper == "collection" or item.get("collectionType") == "Album":
         return {
@@ -142,7 +147,7 @@ def normalize_itunes_item(item: dict[str, Any]) -> dict[str, Any]:
             "artistId": str(item.get("artistId", "")) or None,
             "artworkUrl": art_600,
             "artworkUrlHD": art_1200,
-            "artworkUrlHiRes": art_3000,
+            "artworkUrlHiRes": art_1200,
             "proxiedArtworkUrl": proxied,
             "genre": item.get("primaryGenreName"),
             "releaseDate": item.get("releaseDate"),
@@ -171,7 +176,7 @@ def normalize_itunes_item(item: dict[str, Any]) -> dict[str, Any]:
         "albumId": str(item.get("collectionId", "")) or None,
         "artworkUrl": art_600,
         "artworkUrlHD": art_1200,
-        "artworkUrlHiRes": art_3000,
+        "artworkUrlHiRes": art_1200,
         "proxiedArtworkUrl": proxied,
         "previewUrl": proxied_preview or raw_preview,
         "rawPreviewUrl": raw_preview,
@@ -217,9 +222,18 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Apple Music Replica API", version="0.2.0", lifespan=lifespan)
 
+_ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "ALLOWED_ORIGINS",
+        "https://apple-music-replica.fly.dev,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000",
+    ).split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_ALLOWED_ORIGINS,
     allow_methods=["GET", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -284,14 +298,11 @@ async def itunes_search(
         "limit": limit,
         "country": country.upper(),
     }
-    try:
-        resp = await app.state.http.get(ITUNES_SEARCH_URL, params=params)
-        resp.raise_for_status()
-        payload = resp.json()
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"iTunes upstream error: {exc}") from exc
+    raw_results, ok = await fetch_itunes_json(app.state.http, ITUNES_SEARCH_URL, params)
+    if not ok:
+        raise HTTPException(status_code=502, detail="iTunes upstream error or rate-limited")
 
-    results = [normalize_itunes_item(item) for item in payload.get("results", [])]
+    results = [normalize_itunes_item(item) for item in raw_results]
     data = {"resultCount": len(results), "results": results}
     app.state.json_cache.set(cache_key, data)
     return data
@@ -310,14 +321,11 @@ async def itunes_lookup(
         return cached
 
     params = {"id": id, "entity": entity, "limit": limit}
-    try:
-        resp = await app.state.http.get(ITUNES_LOOKUP_URL, params=params)
-        resp.raise_for_status()
-        payload = resp.json()
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"iTunes lookup error: {exc}") from exc
+    raw_results, ok = await fetch_itunes_json(app.state.http, ITUNES_LOOKUP_URL, params)
+    if not ok:
+        raise HTTPException(status_code=502, detail="iTunes lookup error or rate-limited")
 
-    results = [normalize_itunes_item(item) for item in payload.get("results", [])]
+    results = [normalize_itunes_item(item) for item in raw_results]
     data = {"resultCount": len(results), "results": results}
     app.state.json_cache.set(cache_key, data)
     return data
@@ -347,32 +355,44 @@ CATEGORY_SEED_QUERIES: dict[str, str] = {
 }
 
 
+def _load_static_category_art() -> dict[str, str]:
+    if not STATIC_CATEGORY_ART_PATH.is_file():
+        return {}
+    try:
+        data = json.loads(STATIC_CATEGORY_ART_PATH.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 @app.get("/api/category-art")
 async def get_category_artwork() -> dict[str, str]:
-    """Return cached proxied HD artwork URLs for Browse Categories & Home editorial cards."""
-    cache_key = "category_art_map_v1"
+    """Return static + incrementally cached artwork URLs for Browse Categories (zero iTunes calls at runtime)."""
+    cache_key = "category_art_map_v2"
     cached = app.state.json_cache.get(cache_key)
     if cached is not None:
         return cached
 
-    async def fetch_one(key: str, term: str) -> tuple[str, str]:
-        try:
-            resp = await app.state.http.get(
-                ITUNES_SEARCH_URL,
-                params={"term": term, "media": "music", "entity": "song", "limit": 1, "country": "US"},
-            )
-            if resp.status_code == 200:
-                items = resp.json().get("results") or []
-                if items:
-                    norm = normalize_itunes_item(items[0])
-                    return (key, norm.get("proxiedArtworkUrl") or norm.get("artworkUrl") or "")
-        except httpx.HTTPError:
-            pass
-        return (key, "")
+    result = _load_static_category_art()
+    missing = [k for k in CATEGORY_SEED_QUERIES if not result.get(k)]
+    if not missing:
+        app.state.json_cache.set(cache_key, result, ttl=3600.0)
+        return result
 
-    pairs = await asyncio.gather(*(fetch_one(k, q) for k, q in CATEGORY_SEED_QUERIES.items()))
-    result = {k: url for k, url in pairs if url}
-    app.state.json_cache.set(cache_key, result)
+    for k in missing:
+        items, ok = await fetch_itunes_json(
+            app.state.http,
+            ITUNES_SEARCH_URL,
+            {"term": CATEGORY_SEED_QUERIES[k], "media": "music", "entity": "song", "limit": 1, "country": "US"},
+        )
+        if ok and items:
+            norm = normalize_itunes_item(items[0])
+            art = norm.get("proxiedArtworkUrl") or norm.get("artworkUrl") or ""
+            if art:
+                result[k] = art
+
+    still_missing = any(not result.get(k) for k in CATEGORY_SEED_QUERIES)
+    app.state.json_cache.set(cache_key, result, ttl=PARTIAL_CACHE_TTL_SECONDS if still_missing else 3600.0)
     return result
 
 
@@ -393,7 +413,11 @@ async def search_all(
         normalize_itunes_fn=normalize_itunes_item,
         country=country,
     )
-    app.state.json_cache.set(cache_key, data)
+    app.state.json_cache.set(
+        cache_key,
+        data,
+        ttl=PARTIAL_CACHE_TTL_SECONDS if data.get("partial") else None,
+    )
     return data
 
 
@@ -451,7 +475,11 @@ async def artist_profile(
         normalize_itunes_fn=normalize_itunes_item,
         avatar_hint=avatar_url,
     )
-    app.state.json_cache.set(cache_key, data)
+    app.state.json_cache.set(
+        cache_key,
+        data,
+        ttl=PARTIAL_CACHE_TTL_SECONDS if data.get("partial") else None,
+    )
     return data
 
 
@@ -477,7 +505,11 @@ async def recommendations(
         genres=genre_list,
         normalize_itunes_fn=normalize_itunes_item,
     )
-    app.state.json_cache.set(cache_key, data)
+    app.state.json_cache.set(
+        cache_key,
+        data,
+        ttl=PARTIAL_CACHE_TTL_SECONDS if data.get("partial") else None,
+    )
     return data
 
 
@@ -494,7 +526,7 @@ async def proxy_artwork(url: str = Query(..., min_length=10)) -> Response:
             media_type=content_type,
             headers={
                 "Access-Control-Allow-Origin": "*",
-                "Cache-Control": "public, max-age=86400",
+                "Cache-Control": "public, max-age=604800",
             },
         )
 
@@ -514,7 +546,7 @@ async def proxy_artwork(url: str = Query(..., min_length=10)) -> Response:
         media_type=content_type,
         headers={
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": "public, max-age=604800",
         },
     )
 
@@ -556,6 +588,7 @@ async def proxy_preview(request: Request, url: str = Query(..., min_length=10)) 
 
 @app.get("/api/stream/resolve")
 async def resolve_stream(
+    response: Response,
     title: str = Query(..., min_length=1, max_length=200),
     artist: str = Query(..., min_length=1, max_length=200),
     duration: float | None = Query(None, ge=1.0, le=3600.0),
@@ -563,18 +596,28 @@ async def resolve_stream(
     video_id: str | None = Query(None, max_length=32),
 ) -> dict[str, Any]:
     """Resolve full-length YouTube Topic/Official Audio stream with 3 adaptive quality tiers."""
-    return await app.state.stream_resolver.resolve(
+    data = await app.state.stream_resolver.resolve(
         title=title,
         artist=artist,
         duration=duration,
         quality=quality,
         video_id=video_id,
     )
+    timing = data.pop("_timing", None)
+    if isinstance(timing, dict):
+        parts = [
+            f"search;dur={timing.get('searchMs', 0)}",
+            f"extract;dur={timing.get('extractMs', 0)}",
+            f"cache;desc=\"{timing.get('cache', 'miss')}\"",
+            f"vidmap;desc=\"{timing.get('vidCache', 'miss')}\"",
+        ]
+        response.headers["Server-Timing"] = ", ".join(parts)
+    return data
 
 
 @app.get("/api/stream/audio")
 async def stream_audio(request: Request, token: str = Query(..., min_length=8)) -> StreamingResponse:
-    """Range-capable streaming proxy for resolved full-length audio with CORS headers."""
+    """Range-capable streaming proxy for resolved full-length audio with safe upstream cleanup."""
     target = app.state.stream_resolver.get_token_target(token)
     if target is None:
         raise HTTPException(status_code=404, detail="Stream token expired or invalid")
@@ -585,7 +628,11 @@ async def stream_audio(request: Request, token: str = Query(..., min_length=8)) 
         fwd_headers["Range"] = range_hdr
 
     stream_ctx = app.state.http.stream("GET", target_url, headers=fwd_headers)
-    upstream = await stream_ctx.__aenter__()
+    try:
+        upstream = await stream_ctx.__aenter__()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Stream connection failed: {exc}") from exc
+
     if upstream.status_code >= 400:
         await stream_ctx.__aexit__(None, None, None)
         raise HTTPException(status_code=502, detail=f"Stream upstream error {upstream.status_code}")
@@ -601,17 +648,15 @@ async def stream_audio(request: Request, token: str = Query(..., min_length=8)) 
         resp_headers["Content-Length"] = content_length
 
     async def body_iter():
-        try:
-            async for chunk in upstream.aiter_bytes(chunk_size=65536):
-                yield chunk
-        finally:
-            await stream_ctx.__aexit__(None, None, None)
+        async for chunk in upstream.aiter_bytes(chunk_size=65536):
+            yield chunk
 
     return StreamingResponse(
         body_iter(),
         status_code=upstream.status_code,
         media_type=upstream.headers.get("content-type", mime_type),
         headers=resp_headers,
+        background=BackgroundTask(stream_ctx.__aexit__, None, None, None),
     )
 
 

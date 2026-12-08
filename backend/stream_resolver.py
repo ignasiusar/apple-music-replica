@@ -5,20 +5,75 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+import hashlib
+import hmac
+import importlib.util
+import json
+import logging
 import os
 import secrets
 import shutil
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yt_dlp
 
+from cache_store import get_cache_store, normalize_track_cache_key
+from lyrics_service import get_ytmusic
+
+logger = logging.getLogger("appmus.stream")
+
 STREAM_CACHE_TTL_SECONDS = 7200.0
 _CACHED_COOKIEFILE: str | None = None
 _COOKIEFILE_INITIALIZED = False
+_YTDLP_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="appmus-ytdlp")
+
+
+def sign_stream_token(
+    url: str,
+    mime_type: str,
+    ttl_seconds: float = STREAM_CACHE_TTL_SECONDS,
+) -> str:
+    """Create a stateless HMAC-SHA256 signed stream token that survives server restarts."""
+    secret = get_cache_store().get_or_create_hmac_secret()
+    payload = {
+        "u": url,
+        "m": mime_type,
+        "e": int(time.time() + ttl_seconds),
+    }
+    body = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    sig = hmac.new(secret, body.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{body}.{sig}"
+
+
+def verify_stream_token(token: str) -> tuple[str, str] | None:
+    """Verify HMAC signature and expiry, returning (upstream_url, mime_type) if valid."""
+    body, sep, sig = token.rpartition(".")
+    if not sep or not body or not sig:
+        return None
+    secret = get_cache_store().get_or_create_hmac_secret()
+    expected = hmac.new(secret, body.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        decoded = base64.urlsafe_b64decode(body.encode("ascii") + b"===")
+        data = json.loads(decoded.decode("utf-8"))
+    except (binascii.Error, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    url = data.get("u")
+    mime_type = data.get("m")
+    exp = data.get("e")
+    if not isinstance(url, str) or not isinstance(mime_type, str) or not isinstance(exp, (int, float)):
+        return None
+    if time.time() > float(exp):
+        return None
+    return (url, mime_type)
 
 
 def get_ytdlp_cookiefile() -> str | None:
@@ -67,13 +122,15 @@ def find_node_runtime() -> str | None:
 
 
 def build_ytdlp_base_opts() -> dict[str, Any]:
-    """Build baseline yt-dlp options with optional cookies, Node.js runtime, and EJS solver."""
+    """Build baseline yt-dlp options with optional cookies, Node.js runtime, and EJS solver fallback."""
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "remote_components": ["ejs:github"],
     }
+    # Use bundled yt-dlp-ejs when installed (e.g. Docker via yt-dlp[default]); only fetch from GitHub if missing
+    if importlib.util.find_spec("yt_dlp_ejs") is None:
+        opts["remote_components"] = ["ejs:github"]
     if node_bin := find_node_runtime():
         opts["js_runtimes"] = {"node": {"path": node_bin}}
     if cookie_path := get_ytdlp_cookiefile():
@@ -248,6 +305,8 @@ class StreamResolverService:
         self._inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
     def get_token_target(self, token: str) -> tuple[str, str] | None:
+        if verified := verify_stream_token(token):
+            return verified
         entry = self._token_store.get(token)
         if entry is None:
             return None
@@ -258,14 +317,36 @@ class StreamResolverService:
         return (url, mime_type)
 
     def _register_token(self, url: str, mime_type: str) -> str:
-        if len(self._token_store) > 512:
-            now = time.monotonic()
-            expired = [k for k, v in self._token_store.items() if now > v[0]]
-            for k in expired:
-                self._token_store.pop(k, None)
-        token = secrets.token_urlsafe(20)
-        self._token_store[token] = (time.monotonic() + STREAM_CACHE_TTL_SECONDS, url, mime_type)
-        return token
+        return sign_stream_token(url, mime_type, STREAM_CACHE_TTL_SECONDS)
+
+    @staticmethod
+    def _ytmusic_match(title: str, artist: str, duration: float | None) -> dict[str, Any] | None:
+        """Fast structured song search via ytmusicapi (Topic/Official Audio directly)."""
+        try:
+            yt = get_ytmusic()
+            results = yt.search(f"{artist} {title}", filter="songs", limit=5) or []
+        except Exception as exc:
+            logger.warning("ytmusicapi search fallback error: %s", exc)
+            return None
+
+        adapted: list[dict[str, Any]] = []
+        for item in results:
+            vid = item.get("videoId")
+            if not vid:
+                continue
+            artists_list = item.get("artists") or []
+            artist_names = ", ".join(
+                a.get("name", "") for a in artists_list if isinstance(a, dict) and a.get("name")
+            )
+            adapted.append(
+                {
+                    "id": vid,
+                    "title": item.get("title") or "",
+                    "channel": f"{artist_names} - Topic" if artist_names else "Topic",
+                    "duration": item.get("duration_seconds"),
+                }
+            )
+        return pick_best_entry(adapted, title, artist, duration)
 
     def _resolve_sync(
         self,
@@ -274,42 +355,58 @@ class StreamResolverService:
         duration: float | None,
         video_id_hint: str | None = None,
     ) -> dict[str, Any]:
+        store = get_cache_store()
+        norm_key = normalize_track_cache_key(artist, title, duration)
         video_id = video_id_hint
         best: dict[str, Any] | None = None
+        vid_cache_status = "skip" if video_id else "miss"
 
+        t_search_start = time.perf_counter()
         if not video_id:
-            # Step 1: fast search for clean Topic / Official Audio candidates
-            query = f"{artist} - {title} Topic"
-            search_opts = {
-                **build_ytdlp_base_opts(),
-                "extract_flat": "in_playlist",
-                "default_search": "ytsearch4",
-            }
-            with yt_dlp.YoutubeDL(search_opts) as ydl:
-                try:
-                    info = ydl.extract_info(f"ytsearch4:{query}", download=False)
-                except Exception as exc:
-                    print(f"[stream_resolver] ytsearch4 failed: {exc}", flush=True)
-                    info = None
+            if cached_vid := store.get_video_id(norm_key):
+                video_id = cached_vid["videoId"]
+                vid_cache_status = "hit"
+                best = {
+                    "id": video_id,
+                    "title": cached_vid.get("matchedTitle") or title,
+                    "duration": cached_vid.get("duration") or duration,
+                }
+            else:
+                # Step 1a: structured Topic match via ytmusicapi (much faster than yt-dlp scraping)
+                best = self._ytmusic_match(title, artist, duration)
+                if not best or not best.get("id"):
+                    # Step 1b: fallback to ytsearch4 only if ytmusicapi returned no match
+                    search_opts = {
+                        **build_ytdlp_base_opts(),
+                        "extract_flat": "in_playlist",
+                        "default_search": "ytsearch4",
+                    }
+                    with yt_dlp.YoutubeDL(search_opts) as ydl:
+                        try:
+                            info = ydl.extract_info(f"ytsearch4:{artist} - {title} Topic", download=False)
+                        except Exception as exc:
+                            logger.warning("ytsearch4 failed: %s", exc)
+                            info = None
+                    best = pick_best_entry((info or {}).get("entries") or [], title, artist, duration)
 
-            entries = (info or {}).get("entries") or []
-            best = pick_best_entry(entries, title, artist, duration)
-            if not best:
-                with yt_dlp.YoutubeDL(search_opts) as ydl:
-                    try:
-                        info2 = ydl.extract_info(f"ytsearch3:{artist} {title} Official Audio", download=False)
-                    except Exception as exc:
-                        print(f"[stream_resolver] ytsearch3 failed: {exc}", flush=True)
-                        info2 = None
-                best = pick_best_entry((info2 or {}).get("entries") or [], title, artist, duration)
+                if not best or not best.get("id"):
+                    return {
+                        "found": False,
+                        "error": "No matching YouTube audio found",
+                        "_timing": {
+                            "searchMs": round((time.perf_counter() - t_search_start) * 1000, 1),
+                            "extractMs": 0.0,
+                            "attempts": 0,
+                            "vidCache": vid_cache_status,
+                        },
+                    }
+                video_id = best["id"]
 
-            if not best or not best.get("id"):
-                return {"found": False, "error": "No matching YouTube audio found"}
-            video_id = best["id"]
-
+        search_ms = round((time.perf_counter() - t_search_start) * 1000, 1)
         video_url = f"https://www.youtube.com/watch?v={video_id}"
 
         # Step 2: extract direct audio format URLs for the chosen video
+        t_extract_start = time.perf_counter()
         base_opts = build_ytdlp_base_opts()
         attempt_opts: list[dict[str, Any]] = [
             {**base_opts, "format": "bestaudio/best"},
@@ -321,7 +418,9 @@ class StreamResolverService:
         ]
         full_info: dict[str, Any] | None = None
         last_err = ""
+        attempts = 0
         for idx, fmt_opts in enumerate(attempt_opts):
+            attempts = idx + 1
             try:
                 with yt_dlp.YoutubeDL(fmt_opts) as ydl:
                     candidate = ydl.extract_info(video_url, download=False)
@@ -331,16 +430,29 @@ class StreamResolverService:
                 last_err = "No audio-only formats returned"
             except Exception as exc:
                 last_err = str(exc)
-                print(f"[stream_resolver] extract_info attempt {idx + 1} failed for {video_id}: {last_err}", flush=True)
+                logger.warning("extract_info attempt %d failed for %s: %s", attempts, video_id, last_err)
                 if "Sign in to confirm" in last_err or "cookies" in last_err.lower():
                     break
 
+        extract_ms = round((time.perf_counter() - t_extract_start) * 1000, 1)
+        timing = {
+            "searchMs": search_ms,
+            "extractMs": extract_ms,
+            "attempts": attempts,
+            "vidCache": vid_cache_status,
+        }
+
         if not full_info:
-            return {"found": False, "videoId": video_id, "error": last_err or "Empty extractor response"}
+            return {"found": False, "videoId": video_id, "error": last_err or "Empty extractor response", "_timing": timing}
 
         raw_tiers = extract_audio_tiers(full_info.get("formats") or [])
         if not raw_tiers:
-            return {"found": False, "videoId": video_id, "error": "No audio tiers extracted"}
+            return {"found": False, "videoId": video_id, "error": "No audio tiers extracted", "_timing": timing}
+
+        resolved_dur = full_info.get("duration") or (best.get("duration") if best else duration)
+        resolved_title = full_info.get("title") or (best.get("title") if best else title)
+        resolved_channel = full_info.get("channel") or full_info.get("uploader")
+        store.put_video_id(norm_key, video_id, resolved_dur, resolved_title, resolved_channel)
 
         public_tiers: dict[str, Any] = {}
         for tier_name, tdata in raw_tiers.items():
@@ -357,10 +469,11 @@ class StreamResolverService:
         return {
             "found": True,
             "videoId": video_id,
-            "matchedTitle": full_info.get("title") or (best.get("title") if best else title),
-            "channel": full_info.get("channel") or full_info.get("uploader"),
-            "duration": full_info.get("duration") or (best.get("duration") if best else duration),
+            "matchedTitle": resolved_title,
+            "channel": resolved_channel,
+            "duration": resolved_dur,
             "tiers": public_tiers,
+            "_timing": timing,
         }
 
     async def resolve(
@@ -374,19 +487,20 @@ class StreamResolverService:
         key = (
             f"vid::{video_id}"
             if video_id
-            else f"{artist.strip().lower()}::{title.strip().lower()}::{round(duration or 0)}"
+            else normalize_track_cache_key(artist, title, duration)
         )
         cached = self._track_cache.get(key)
         if cached is not None:
             expires_at, payload = cached
             if time.monotonic() <= expires_at:
-                return self._format_response(payload, quality)
+                return self._format_response(payload, quality, cache_hit=True)
             self._track_cache.pop(key, None)
 
         task = self._inflight.get(key)
         if task is None:
-            task = asyncio.create_task(
-                asyncio.to_thread(self._resolve_sync, title, artist, duration, video_id)
+            loop = asyncio.get_running_loop()
+            task = asyncio.ensure_future(
+                loop.run_in_executor(_YTDLP_EXECUTOR, self._resolve_sync, title, artist, duration, video_id)
             )
             self._inflight[key] = task
 
@@ -397,12 +511,14 @@ class StreamResolverService:
 
         if payload.get("found"):
             self._track_cache[key] = (time.monotonic() + STREAM_CACHE_TTL_SECONDS, payload)
-        return self._format_response(payload, quality)
+        return self._format_response(payload, quality, cache_hit=False)
 
     @staticmethod
-    def _format_response(payload: dict[str, Any], quality: str) -> dict[str, Any]:
+    def _format_response(payload: dict[str, Any], quality: str, cache_hit: bool = False) -> dict[str, Any]:
+        timing = dict(payload.get("_timing") or {})
+        timing["cache"] = "hit" if cache_hit else "miss"
         if not payload.get("found"):
-            out = {"found": False}
+            out: dict[str, Any] = {"found": False, "_timing": timing}
             if payload.get("error"):
                 out["error"] = payload["error"]
             return out
@@ -413,7 +529,7 @@ class StreamResolverService:
             or tiers.get("medium")
             or tiers.get("saver")
         )
-        return {
-            **payload,
-            "selectedTier": selected,
-        }
+        out = {k: v for k, v in payload.items() if k != "_timing"}
+        out["selectedTier"] = selected
+        out["_timing"] = timing
+        return out

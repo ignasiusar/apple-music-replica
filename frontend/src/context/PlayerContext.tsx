@@ -138,7 +138,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const repeatRef = useRef<"off" | "all" | "one">(repeatMode);
   const dspRef = useRef<DspSettings>(dspSettings);
   const playSessionRef = useRef<number>(0);
-  const resolvedMapRef = useRef<Map<string, ResolvedStreamResponse>>(new Map());
+  const resolvedMapRef = useRef<Map<string, { res: ResolvedStreamResponse; resolvedAt: number }>>(
+    new Map(),
+  );
+  const lyricsFetchedTrackRef = useRef<{ id: string; withVideoId: boolean } | null>(null);
   const activeTierRef = useRef<StreamTierName>("high");
   const prefetchedTrackIdRef = useRef<string | null>(null);
   const crossfadedTrackIdRef = useRef<string | null>(null);
@@ -248,19 +251,22 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     };
   }, [currentTrack?.id, currentTrack?.proxiedArtworkUrl, currentTrack?.artworkUrl]);
 
-  // Fetch synced lyrics whenever active track changes
+  // Fetch synced lyrics whenever active track changes (skip duplicate request when videoId already known)
   useEffect(() => {
     if (!currentTrack) {
       setLyricsNodes([]);
       setLyricsMeta(null);
+      lyricsFetchedTrackRef.current = null;
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    const knownVideoId =
+      currentTrack.videoId ?? resolvedMapRef.current.get(currentTrack.id)?.res.videoId ?? null;
+    lyricsFetchedTrackRef.current = { id: currentTrack.id, withVideoId: Boolean(knownVideoId) };
     setLyricsLoading(true);
-    const knownVideoId = resolvedMapRef.current.get(currentTrack.id)?.videoId ?? null;
-    fetchLyrics(currentTrack, knownVideoId)
+    fetchLyrics(currentTrack, knownVideoId, controller.signal)
       .then((res) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setLyricsMeta(res);
         const trackSecs = Math.max(durationRef.current || currentTrack.durationMs / 1000, 30);
         if (res.syncedLyrics) {
@@ -270,34 +276,99 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLyricsMeta(null);
           setLyricsNodes([]);
         }
       })
       .finally(() => {
-        if (!cancelled) setLyricsLoading(false);
+        if (!controller.signal.aborted) setLyricsLoading(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [currentTrack?.id]);
 
+  const STREAM_CLIENT_CACHE_MS = 90 * 60 * 1000;
+
   const getOrResolveStream = useCallback(
-    async (track: Track, targetTier: StreamTierName): Promise<ResolvedStreamResponse | null> => {
+    async (
+      track: Track,
+      targetTier: StreamTierName,
+      forceRefresh = false,
+    ): Promise<ResolvedStreamResponse | null> => {
       if (track.isLocal) return null;
-      const existing = resolvedMapRef.current.get(track.id);
-      if (existing?.found && existing.tiers) {
-        return existing;
+      if (!forceRefresh) {
+        const existing = resolvedMapRef.current.get(track.id);
+        if (
+          existing &&
+          existing.res.found &&
+          existing.res.tiers &&
+          Date.now() - existing.resolvedAt < STREAM_CLIENT_CACHE_MS
+        ) {
+          return existing.res;
+        }
       }
       const res = await resolveFullStream(track, targetTier);
       if (res.found) {
-        resolvedMapRef.current.set(track.id, res);
+        resolvedMapRef.current.set(track.id, { res, resolvedAt: Date.now() });
       }
       return res;
     },
     [],
+  );
+
+  const pickTierFromResolved = (
+    resolved: ResolvedStreamResponse | null,
+    desiredTier: StreamTierName,
+  ): ResolvedStreamTier | null => {
+    if (!resolved?.found || !resolved.tiers) return null;
+    return (
+      resolved.tiers[desiredTier] ??
+      resolved.selectedTier ??
+      resolved.tiers.high ??
+      resolved.tiers.medium ??
+      resolved.tiers.saver ??
+      null
+    );
+  };
+
+  const preloadNeighborTracks = useCallback(
+    (activeTrack: Track, list: Track[], desiredTier: StreamTierName, warmQueueHead = false) => {
+      if (list.length <= 1) return;
+      const idx = list.findIndex((t) => t.id === activeTrack.id);
+      const nextItem = idx >= 0 ? list[(idx + 1) % list.length] : null;
+      const prevItem = idx > 0 ? list[idx - 1] : null;
+      const targets: Track[] = [];
+      if (nextItem && !nextItem.isLocal && nextItem.id !== activeTrack.id) targets.push(nextItem);
+      if (prevItem && !prevItem.isLocal && prevItem.id !== activeTrack.id && prevItem.id !== nextItem?.id) {
+        targets.push(prevItem);
+      }
+      if (warmQueueHead) {
+        for (const candidate of list.slice(0, 3)) {
+          if (
+            !candidate.isLocal &&
+            candidate.id !== activeTrack.id &&
+            !targets.some((t) => t.id === candidate.id)
+          ) {
+            targets.push(candidate);
+          }
+        }
+      }
+
+      const allowBytePreload = dspRef.current.qualityMode !== "saver";
+      targets.forEach((neighbor) => {
+        void getOrResolveStream(neighbor, desiredTier).then((res) => {
+          const tierObj = pickTierFromResolved(res, desiredTier);
+          if (allowBytePreload && tierObj?.streamUrl && nextItem && neighbor.id === nextItem.id) {
+            prefetchedTrackIdRef.current = nextItem.id;
+            audioEngine.preload(tierObj.streamUrl);
+          }
+        });
+      });
+    },
+    [getOrResolveStream],
   );
 
   const playTrack = useCallback(
@@ -366,27 +437,30 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       let chosenUrl = track.previewUrl ?? null;
       let chosenTierInfo: ResolvedStreamTier | null = null;
       let resolveFailureMsg: string | null = null;
+      const hadCachedEntry = resolvedMapRef.current.has(track.id);
 
       try {
         const resolved = await getOrResolveStream(track, desiredTier);
         if (playSessionRef.current !== sessionId) return;
 
-        if (resolved?.found && resolved.tiers) {
-          const tierObj =
-            resolved.tiers[desiredTier] ??
-            resolved.selectedTier ??
-            resolved.tiers.high ??
-            resolved.tiers.medium ??
-            resolved.tiers.saver;
-          if (tierObj?.streamUrl) {
-            chosenUrl = tierObj.streamUrl;
-            chosenTierInfo = tierObj;
-            activeTierRef.current = tierObj.tier;
-          }
+        const tierObj = pickTierFromResolved(resolved, desiredTier);
+        if (tierObj?.streamUrl) {
+          chosenUrl = tierObj.streamUrl;
+          chosenTierInfo = tierObj;
+          activeTierRef.current = tierObj.tier;
+        }
+        if (resolved?.found) {
           if (resolved.duration && resolved.duration > 10) {
             setDuration(resolved.duration);
           }
-          if (resolved.videoId) {
+          if (
+            resolved.videoId &&
+            !(
+              lyricsFetchedTrackRef.current?.id === track.id &&
+              lyricsFetchedTrackRef.current.withVideoId
+            )
+          ) {
+            lyricsFetchedTrackRef.current = { id: track.id, withVideoId: true };
             void fetchLyrics(track, resolved.videoId).then((ytRes) => {
               if (playSessionRef.current !== sessionId) return;
               if (ytRes.found && (ytRes.syncedLyrics || ytRes.plainLyrics)) {
@@ -435,15 +509,42 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           crossfadeSeconds: fadeSec,
           startAt,
         });
-        if (playSessionRef.current === sessionId) setIsPlaying(true);
+        if (playSessionRef.current === sessionId) {
+          setIsPlaying(true);
+          const effectiveQueue = newQueue && newQueue.length > 0 ? newQueue : queueRef.current;
+          preloadNeighborTracks(track, effectiveQueue, desiredTier, Boolean(newQueue && newQueue.length > 0));
+        }
       } catch {
+        // Retry once with a fresh stream token if cached entry may have expired (404/502)
+        if (hadCachedEntry && !track.isLocal && playSessionRef.current === sessionId) {
+          resolvedMapRef.current.delete(track.id);
+          try {
+            const refreshed = await getOrResolveStream(track, desiredTier, true);
+            const retryTier = pickTierFromResolved(refreshed, desiredTier);
+            if (playSessionRef.current === sessionId && retryTier?.streamUrl) {
+              setActiveStreamInfo(retryTier);
+              await audioEngine.loadAndPlay(retryTier.streamUrl, {
+                crossfadeSeconds: fadeSec,
+                startAt,
+              });
+              if (playSessionRef.current === sessionId) {
+                setIsPlaying(true);
+                const effectiveQueue = newQueue && newQueue.length > 0 ? newQueue : queueRef.current;
+                preloadNeighborTracks(track, effectiveQueue, desiredTier, false);
+              }
+              return;
+            }
+          } catch {
+            // Fall through to user-facing prompt
+          }
+        }
         if (playSessionRef.current === sessionId) {
           setIsPlaying(false);
           setAudioError("Tap Play to start audio.");
         }
       }
     },
-    [getOrResolveStream],
+    [getOrResolveStream, preloadNeighborTracks],
   );
 
   const nextTrack = useCallback(
@@ -488,7 +589,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (!cur || cur.isLocal) return;
       if (dspRef.current.qualityMode === "saver") return;
 
-      const resolved = resolvedMapRef.current.get(cur.id);
+      const resolved = resolvedMapRef.current.get(cur.id)?.res;
       if (!resolved?.tiers) return;
 
       const order: StreamTierName[] = ["high", "medium", "saver"];
@@ -524,15 +625,20 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const upcoming = idx >= 0 ? q[(idx + 1) % q.length] : null;
       if (!upcoming) return;
 
-      // Pre-fetch next track stream at 75% progress
+      // Safety backup prefetch at 35% progress if early neighbor preload hadn't buffered standby deck yet
       if (
-        time / dur >= 0.75 &&
+        time / dur >= 0.35 &&
         !upcoming.isLocal &&
         prefetchedTrackIdRef.current !== upcoming.id
       ) {
         prefetchedTrackIdRef.current = upcoming.id;
         const tier = resolveTargetQualityTier(dspRef.current.qualityMode);
-        void getOrResolveStream(upcoming, tier);
+        void getOrResolveStream(upcoming, tier).then((res) => {
+          const tObj = pickTierFromResolved(res, tier);
+          if (dspRef.current.qualityMode !== "saver" && tObj?.streamUrl) {
+            audioEngine.preload(tObj.streamUrl);
+          }
+        });
       }
 
       // Trigger smooth crossfade if configured (1-12s)
@@ -566,7 +672,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (patch.qualityMode && patch.qualityMode !== prev.qualityMode) {
         const cur = currentTrackRef.current;
         if (cur && !cur.isLocal) {
-          const resolved = resolvedMapRef.current.get(cur.id);
+          const resolved = resolvedMapRef.current.get(cur.id)?.res;
           const target = resolveTargetQualityTier(patch.qualityMode);
           const tierObj = resolved?.tiers?.[target];
           if (tierObj?.streamUrl && target !== activeTierRef.current) {

@@ -1,0 +1,21 @@
+{
+  "holiday": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic124%2Fv4%2Fc6%2Fb7%2F27%2Fc6b727f7-3a32-6b43-cee2-05bb71daf1cf%2Fdj.itfmdeif.jpg%2F600x600bb.jpg",
+  "hits": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic221%2Fv4%2Fa1%2F1c%2Fca%2Fa11ccab6-7d4c-e041-d028-998bcebeb709%2F24UMGIM61704.rgb.jpg%2F600x600bb.jpg",
+  "pop": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic116%2Fv4%2F6c%2F11%2Fd6%2F6c11d681-aa3a-d59e-4c2e-f77e181026ab%2F190295092665.jpg%2F600x600bb.jpg",
+  "hiphop": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic221%2Fv4%2F54%2F28%2F14%2F54281424-eece-0935-299d-fdd2ab403f92%2F24UM1IM28978.rgb.jpg%2F600x600bb.jpg",
+  "country": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic211%2Fv4%2F82%2Feb%2Fb3%2F82ebb3c6-2bd4-31fd-0eb9-57667f3590e1%2F00602455239419_Cover.jpg%2F600x600bb.jpg",
+  "dance": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic211%2Fv4%2F57%2F93%2Fe0%2F5793e0d6-4877-e015-ef54-3fd4eff87344%2F14UMGIM12348.rgb.jpg%2F600x600bb.jpg",
+  "rock": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic211%2Fv4%2F69%2F9c%2Fb5%2F699cb5d6-115c-ff73-9d26-e57ea4350d72%2F887828031795.png%2F600x600bb.jpg",
+  "rnb": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic122%2Fv4%2F62%2F93%2F13%2F6293132e-20ff-67ab-3d1f-96bb6797a6ba%2F196589564955.jpg%2F600x600bb.jpg",
+  "indie": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic124%2Fv4%2Fb8%2F75%2F76%2Fb875764c-871a-2c0a-cb96-87eba02d2003%2F859746036527_cover.jpg%2F600x600bb.jpg",
+  "chill": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic115%2Fv4%2Fed%2F90%2F53%2Fed9053df-0476-f6aa-d7f2-8664fc589904%2F656605151465.jpg%2F600x600bb.jpg",
+  "kpop": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic126%2Fv4%2F63%2Fe5%2Fe2%2F63e5e2e4-829b-924d-a1dc-8058a1d69bd4%2F196922462702_Cover.jpg%2F600x600bb.jpg",
+  "jazz": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic126%2Fv4%2F1f%2Fde%2F6c%2F1fde6cb4-9703-c214-cdc6-8ecf7d0f0aa0%2F197189040030.jpg%2F600x600bb.jpg",
+  "classical": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic115%2Fv4%2F58%2Fec%2Fd7%2F58ecd75d-8df8-c05f-5e1a-b144292c6493%2F17UM1IM64259.rgb.jpg%2F600x600bb.jpg",
+  "electronic": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic115%2Fv4%2Fe8%2F43%2F5f%2Fe8435ffa-b6b9-b171-40ab-4ff3959ab661%2F886443919266.jpg%2F600x600bb.jpg",
+  "top-week": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic211%2Fv4%2F92%2F9f%2F69%2F929f69f1-9977-3a44-d674-11f70c852d1b%2F24UMGIM36186.rgb.jpg%2F600x600bb.jpg",
+  "top-month": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic125%2Fv4%2F6f%2Fbc%2Fe6%2F6fbce6c4-c38c-72d8-4fd0-66cfff32f679%2F20UMGIM12176.rgb.jpg%2F600x600bb.jpg",
+  "midnight-euphoria": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic115%2Fv4%2Fbb%2F45%2F68%2Fbb4568f3-68cd-619d-fbcb-4e179916545d%2FBlondCover-Final.jpg%2F600x600bb.jpg",
+  "electronic-horizons": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic122%2Fv4%2Fb0%2F9c%2Fb7%2Fb09cb72c-cca9-5d66-bc9d-a9b5e5f86b22%2F5054197236389.jpg%2F600x600bb.jpg",
+  "indonesian": "/api/artwork?url=https%3A%2F%2Fis1-ssl.mzstatic.com%2Fimage%2Fthumb%2FMusic221%2Fv4%2F9c%2F9f%2F80%2F9c9f80d1-cb53-db64-9bca-03f06cd1000c%2F24UMGIM57224.rgb.jpg%2F600x600bb.jpg"
+}

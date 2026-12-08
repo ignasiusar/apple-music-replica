@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +15,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import stream_resolver
+from cache_store import PersistentCacheStore, normalize_track_cache_key
 from lyrics_service import clean_artist_name, clean_track_title, ytmusic_lines_to_lrc
 from main import (
     app,
@@ -23,13 +26,21 @@ from main import (
     upscale_artwork,
 )
 from search_service import (
+    ItunesRateLimiter,
     artist_matches,
+    fetch_itunes_json,
     is_noisy_track,
     normalize_ytm_artist,
     normalize_ytm_song,
     upscale_yt_thumbnail,
 )
-from stream_resolver import build_ytdlp_base_opts, extract_audio_tiers, pick_best_entry
+from stream_resolver import (
+    build_ytdlp_base_opts,
+    extract_audio_tiers,
+    pick_best_entry,
+    sign_stream_token,
+    verify_stream_token,
+)
 
 
 def test_upscale_artwork_replaces_square_dimensions() -> None:
@@ -65,7 +76,7 @@ def test_normalize_itunes_song_produces_proxied_and_hires_urls() -> None:
     item = normalize_itunes_item(raw)
     assert item["id"] == "12345"
     assert item["artworkUrl"].endswith("600x600bb.jpg")
-    assert item["artworkUrlHiRes"].endswith("3000x3000bb.jpg")
+    assert item["artworkUrlHiRes"].endswith("1200x1200bb.jpg")
     assert item["proxiedArtworkUrl"].startswith("/api/artwork?url=")
     assert item["durationMs"] == 200040
 
@@ -228,7 +239,10 @@ def test_ytdlp_cookie_b64_and_base_opts(monkeypatch: pytest.MonkeyPatch) -> None
 
     opts = build_ytdlp_base_opts()
     assert opts["skip_download"] is True
-    assert "ejs:github" in opts["remote_components"]
+    if importlib.util.find_spec("yt_dlp_ejs") is None:
+        assert "ejs:github" in opts["remote_components"]
+    else:
+        assert "remote_components" not in opts
     assert "extractor_args" not in opts
     assert "cookiefile" in opts
     cookie_path = Path(opts["cookiefile"])
@@ -237,3 +251,86 @@ def test_ytdlp_cookie_b64_and_base_opts(monkeypatch: pytest.MonkeyPatch) -> None
     cookie_path.unlink(missing_ok=True)
     stream_resolver._COOKIEFILE_INITIALIZED = False
     stream_resolver._CACHED_COOKIEFILE = None
+
+
+def test_persistent_cache_store_and_normalized_keys(tmp_path: Path) -> None:
+    k1 = normalize_track_cache_key("The Weeknd & Ariana Grande", "Save Your Tears (feat. Ariana Grande) [Remastered]", 191.2)
+    k2 = normalize_track_cache_key("The Weeknd", "Save Your Tears", 190.4)
+    assert k1 == k2
+
+    store = PersistentCacheStore(tmp_path / "test_cache.db")
+    store.put_video_id(k1, "vid123", 191.0, "Save Your Tears", "The Weeknd - Topic")
+    hit = store.get_video_id(k1)
+    assert hit is not None
+    assert hit["videoId"] == "vid123"
+
+    store.set_kv("sample", {"ok": True}, ttl_seconds=60.0)
+    assert store.get_kv("sample") == {"ok": True}
+
+
+def test_stateless_hmac_stream_token_sign_verify_and_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STREAM_TOKEN_SECRET", "unit-test-secret-key")
+    tok = sign_stream_token("https://audio.example/stream.webm", "audio/webm", ttl_seconds=120.0)
+    assert verify_stream_token(tok) == ("https://audio.example/stream.webm", "audio/webm")
+
+    # Tampered signature must be rejected
+    body, _, _ = tok.rpartition(".")
+    assert verify_stream_token(f"{body}.00000000000000000000000000000000") is None
+
+    # Expired token must be rejected
+    expired_tok = sign_stream_token("https://audio.example/stream.webm", "audio/webm", ttl_seconds=-10.0)
+    assert verify_stream_token(expired_tok) is None
+
+
+def test_artist_thumbnail_upscale_and_static_category_art() -> None:
+    avatar = "https://yt3.googleusercontent.com/abc=s176-c-k-c0x00ffffff-no-rj"
+    assert "=s600-" in upscale_yt_thumbnail(avatar, 600)
+
+    banner = "https://lh3.googleusercontent.com/xyz=w2560-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj"
+    assert upscale_yt_thumbnail(banner, 1280) == banner
+
+    with TestClient(app) as client:
+        res = client.get("/api/category-art")
+        assert res.status_code == 200
+        arts = res.json()
+        assert len(arts) == 19
+        assert "indonesian" in arts
+
+
+def test_itunes_rate_limiter_handles_403_cooldown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import cache_store
+
+    isolated_store = PersistentCacheStore(tmp_path / "limiter_test.db")
+    monkeypatch.setattr(cache_store, "_STORE_INSTANCE", isolated_store)
+
+    mock_403 = MagicMock()
+    mock_403.status_code = 403
+    mock_http = MagicMock()
+    mock_http.get = AsyncMock(return_value=mock_403)
+
+    limiter = ItunesRateLimiter(per_min=60, cooldown_seconds=30.0)
+
+    async def run_check() -> None:
+        items, ok = await fetch_itunes_json(
+            mock_http,
+            "https://itunes.apple.com/search",
+            {"term": "RateLimitProbeUnique", "entity": "song"},
+            limiter=limiter,
+        )
+        assert items == []
+        assert ok is False
+        assert mock_http.get.await_count == 1
+
+        # Second call inside cooldown returns immediately without hitting upstream
+        items2, ok2 = await fetch_itunes_json(
+            mock_http,
+            "https://itunes.apple.com/search",
+            {"term": "RateLimitProbeUnique2", "entity": "song"},
+            limiter=limiter,
+        )
+        assert items2 == []
+        assert ok2 is False
+        assert mock_http.get.await_count == 1
+
+    asyncio.run(run_check())

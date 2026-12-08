@@ -14,6 +14,7 @@ import {
   Waves,
 } from "lucide-react";
 import { usePlaybackTime, usePlayer } from "../../context/PlayerContext";
+import { Artwork } from "../common/Artwork";
 import { LavaLampBackground } from "./LavaLampBackground";
 import { SyncedLyrics } from "./SyncedLyrics";
 
@@ -90,10 +91,11 @@ export const NowPlayingModal: React.FC = () => {
   if (!currentTrack) return null;
 
   const fav = isFavorite(currentTrack.id);
-  const artSrc =
-    currentTrack.artworkUrlHiRes ||
-    currentTrack.proxiedArtworkUrl ||
-    currentTrack.artworkUrl;
+  const artUrls = [
+    currentTrack.artworkUrlHD,
+    currentTrack.artworkUrl,
+    currentTrack.proxiedArtworkUrl,
+  ];
 
   let badgeLabel = "High Quality";
   if (currentTrack.isLocal && currentTrack.audioBadge === "Lossless") {
@@ -164,15 +166,13 @@ export const NowPlayingModal: React.FC = () => {
                 transition={LAYOUT_SPRING}
                 className="w-[185px] sm:w-[300px] aspect-square rounded-2xl overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.55)] bg-zinc-900/75 ring-1 ring-white/20 flex items-center justify-center"
               >
-                {artSrc ? (
-                  <img
-                    src={artSrc}
-                    alt={currentTrack.album}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <Disc3 className="w-20 h-20 text-white/30" />
-                )}
+                <Artwork
+                  urls={artUrls}
+                  alt={currentTrack.album}
+                  eager
+                  className="w-full h-full object-cover"
+                  fallback={<Disc3 className="w-20 h-20 text-white/30" />}
+                />
               </motion.div>
 
               {/* Centered Metadata & Interactive Quality Badge */}
@@ -288,13 +288,14 @@ export const NowPlayingModal: React.FC = () => {
                 >
                   <div className="flex lg:hidden items-center justify-between gap-3 pb-3 border-b border-white/10">
                     <div className="flex items-center gap-3 min-w-0">
-                      {artSrc && (
-                        <img
-                          src={artSrc}
+                      <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0">
+                        <Artwork
+                          urls={[currentTrack.artworkUrl, currentTrack.proxiedArtworkUrl]}
                           alt={currentTrack.album}
-                          className="w-10 h-10 rounded-lg object-cover shrink-0"
+                          className="w-full h-full object-cover"
+                          fallback={<Disc3 className="w-5 h-5 text-white/40" />}
                         />
-                      )}
+                      </div>
                       <div className="min-w-0">
                         <p className="text-sm font-bold truncate">{currentTrack.title}</p>
                         <p className="text-xs text-white/65 truncate">{currentTrack.artist}</p>

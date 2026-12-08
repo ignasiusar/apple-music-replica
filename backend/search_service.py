@@ -2,19 +2,104 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import asyncio
+import logging
 import re
+import time
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from cache_store import get_cache_store
 from lyrics_service import clean_artist_name, clean_track_title, get_ytmusic
+
+logger = logging.getLogger("appmus.search")
 
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
 
 _YT_THUMB_SIZE_RE = re.compile(r"=w\d+-h\d+[^=]*$")
+_YT_SQUARE_S_RE = re.compile(r"=s\d+[^=]*$")
+_SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="appmus-ytm")
+
+
+class ItunesRateLimiter:
+    """Global token-bucket + 403 cooldown shared across all iTunes API callers."""
+
+    def __init__(self, per_min: int = 15, cooldown_seconds: float = 60.0) -> None:
+        self._interval = 60.0 / max(1, per_min)
+        self._cooldown_seconds = cooldown_seconds
+        self._next_at = 0.0
+        self._cooldown_until = 0.0
+        self._lock = asyncio.Lock()
+
+    async def acquire(self, max_wait: float = 1.8) -> bool:
+        async with self._lock:
+            now = time.monotonic()
+            if now < self._cooldown_until:
+                return False
+            wait = max(0.0, self._next_at - now)
+            if wait > max_wait:
+                return False
+            self._next_at = max(now, self._next_at) + self._interval
+        if wait > 0:
+            await asyncio.sleep(wait)
+        return True
+
+    def hit_rate_limit(self) -> None:
+        self._cooldown_until = time.monotonic() + self._cooldown_seconds
+
+
+itunes_limiter = ItunesRateLimiter()
+
+
+async def fetch_itunes_json(
+    http: httpx.AsyncClient,
+    url: str,
+    params: dict[str, Any],
+    limiter: ItunesRateLimiter | None = None,
+    cache_ttl_seconds: float = 86400.0,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch iTunes API JSON with persistent SQLite cache, global rate-limiting, and explicit error status."""
+    param_sig = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    kv_key = f"itunes:{url}:{param_sig}"
+    store = get_cache_store()
+    cached = store.get_kv(kv_key)
+    if isinstance(cached, list):
+        return (cached, True)
+
+    active_limiter = limiter or itunes_limiter
+    if not await active_limiter.acquire():
+        logger.warning("iTunes request skipped due to rate limiter/cooldown: %s", param_sig)
+        return ([], False)
+
+    try:
+        resp = await http.get(url, params=params)
+    except httpx.HTTPError as exc:
+        logger.warning("iTunes network error (%s): %s", param_sig, exc)
+        return ([], False)
+
+    if resp.status_code in (403, 429):
+        active_limiter.hit_rate_limit()
+        logger.warning("iTunes rate-limited HTTP %s for %s", resp.status_code, param_sig)
+        return ([], False)
+
+    if resp.status_code != 200:
+        logger.warning("iTunes upstream HTTP %s for %s", resp.status_code, param_sig)
+        return ([], False)
+
+    try:
+        results = resp.json().get("results") or []
+    except ValueError:
+        logger.warning("iTunes returned invalid JSON for %s", param_sig)
+        return ([], False)
+
+    if isinstance(results, list):
+        store.set_kv(kv_key, results, ttl_seconds=cache_ttl_seconds)
+        return (results, True)
+    return ([], False)
 
 _SPAM_KEYWORDS = (
     "karaoke",
@@ -32,11 +117,15 @@ _SPAM_KEYWORDS = (
 
 
 def upscale_yt_thumbnail(url: str | None, size: int = 600) -> str:
-    """Upscale YouTube Music / GoogleUserContent square thumbnail URLs."""
+    """Upscale YouTube Music / GoogleUserContent thumbnail URLs while preserving signed fcrop params."""
     if not url:
         return ""
+    if "fcrop64=" in url:
+        return url
     if _YT_THUMB_SIZE_RE.search(url):
         return _YT_THUMB_SIZE_RE.sub(f"=w{size}-h{size}-l90-rj", url)
+    if _YT_SQUARE_S_RE.search(url):
+        return _YT_SQUARE_S_RE.sub(f"=s{size}-c-k-c0x00ffffff-no-rj", url)
     return url
 
 
@@ -349,7 +438,11 @@ def _ytm_artist_profile_sync(
     art = yt.get_artist(target_id)
     resolved_name = art.get("name") or artist_name
     raw_banner = _pick_best_thumb(art.get("thumbnails"))
-    banner_hd = upscale_yt_thumbnail(raw_banner, 1920) if raw_banner else ""
+    banner_hd = (
+        raw_banner
+        if (raw_banner and "fcrop64=" in raw_banner)
+        else (upscale_yt_thumbnail(raw_banner, 1280) if raw_banner else "")
+    )
 
     if not search_avatar:
         hits = yt.search(resolved_name, filter="artists", limit=2) or []
@@ -420,18 +513,27 @@ async def get_artist_profile(
     avatar_hint: str | None = None,
 ) -> dict[str, Any]:
     """Fetch rich artist profile (header banner, bio, latest release, albums, singles, strict tracks)."""
+    loop = asyncio.get_running_loop()
     profile, strict_tracks = await asyncio.gather(
-        asyncio.to_thread(_ytm_artist_profile_sync, artist_id, artist_name, avatar_hint),
+        loop.run_in_executor(_SEARCH_EXECUTOR, _ytm_artist_profile_sync, artist_id, artist_name, avatar_hint),
         get_strict_artist_tracks(http, artist_id, artist_name, normalize_itunes_fn),
         return_exceptions=True,
     )
     prof = profile if isinstance(profile, dict) else {"id": artist_id, "name": artist_name}
-    if isinstance(strict_tracks, list) and strict_tracks:
+    if isinstance(strict_tracks, dict):
+        if strict_tracks.get("tracks"):
+            prof["tracks"] = strict_tracks["tracks"]
+        if strict_tracks.get("partial"):
+            prof["partial"] = True
+    elif isinstance(strict_tracks, list) and strict_tracks:
         prof["tracks"] = strict_tracks
-    if not prof.get("proxiedAvatarUrl") and prof.get("tracks"):
-        first_art = prof["tracks"][0].get("proxiedArtworkUrl")
-        if first_art:
-            prof["proxiedAvatarUrl"] = first_art
+    if not prof.get("proxiedAvatarUrl"):
+        fallback_art = (
+            (prof.get("latestRelease") or {}).get("proxiedArtworkUrl")
+            or (prof["tracks"][0].get("proxiedArtworkUrl") if prof.get("tracks") else None)
+        )
+        if fallback_art:
+            prof["proxiedAvatarUrl"] = fallback_art
     return prof
 
 
@@ -491,30 +593,28 @@ async def get_recommendations(
     primary_artist = artists[0] if artists else None
     genre_term = genres[0] if genres else "Pop Electronic"
 
-    async def fetch_itunes_recs(term: str, limit: int) -> list[dict[str, Any]]:
-        try:
-            resp = await http.get(
-                ITUNES_SEARCH_URL,
-                params={"term": term, "media": "music", "entity": "song", "limit": limit, "country": "US"},
-            )
-            if resp.status_code == 200:
-                return [
-                    normalize_itunes_fn(x)
-                    for x in resp.json().get("results", [])
-                    if not is_noisy_track(x.get("trackName", ""), x.get("artistName", ""), term)
-                ]
-        except httpx.HTTPError:
-            pass
-        return []
+    async def fetch_itunes_recs(term: str, limit: int) -> tuple[list[dict[str, Any]], bool]:
+        raw_items, ok = await fetch_itunes_json(
+            http,
+            ITUNES_SEARCH_URL,
+            {"term": term, "media": "music", "entity": "song", "limit": limit, "country": "US"},
+        )
+        tracks = [
+            normalize_itunes_fn(x)
+            for x in raw_items
+            if not is_noisy_track(x.get("trackName", ""), x.get("artistName", ""), term)
+        ]
+        return (tracks, ok)
 
+    loop = asyncio.get_running_loop()
     ytm_rec, it_rec = await asyncio.gather(
-        asyncio.to_thread(_ytm_recommendations_sync, primary_artist, artist_id),
+        loop.run_in_executor(_SEARCH_EXECUTOR, _ytm_recommendations_sync, primary_artist, artist_id),
         fetch_itunes_recs(primary_artist or genre_term, 14),
         return_exceptions=True,
     )
 
     ytm_data = ytm_rec if isinstance(ytm_rec, dict) else {"relatedArtists": [], "radioTracks": []}
-    it_tracks = it_rec if isinstance(it_rec, list) else []
+    it_tracks, it_ok = it_rec if isinstance(it_rec, tuple) else ([], False)
 
     merged: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -529,6 +629,7 @@ async def get_recommendations(
         "seedArtist": primary_artist,
         "relatedArtists": ytm_data.get("relatedArtists") or [],
         "tracks": merged[:24],
+        "partial": not it_ok,
     }
 
 
@@ -540,45 +641,44 @@ async def get_strict_artist_tracks(
 ) -> list[dict[str, Any]]:
     """Fetch official tracks strictly belonging to the selected artist."""
 
-    async def fetch_itunes_artist_songs() -> list[dict[str, Any]]:
-        try:
-            if artist_id.isdigit():
-                resp = await http.get(
-                    ITUNES_LOOKUP_URL,
-                    params={"id": artist_id, "entity": "song", "limit": 50},
-                )
-            else:
-                resp = await http.get(
-                    ITUNES_SEARCH_URL,
-                    params={
-                        "term": artist_name,
-                        "media": "music",
-                        "entity": "song",
-                        "attribute": "artistTerm",
-                        "limit": 40,
-                    },
-                )
-            if resp.status_code == 200:
-                items = [normalize_itunes_fn(x) for x in resp.json().get("results", [])]
-                return [
-                    s
-                    for s in items
-                    if s.get("type") == "song"
-                    and artist_matches(s.get("artist", ""), artist_name)
-                    and not is_noisy_track(s.get("title", ""), s.get("artist", ""), artist_name)
-                ]
-        except httpx.HTTPError:
-            pass
-        return []
+    async def fetch_itunes_artist_songs() -> tuple[list[dict[str, Any]], bool]:
+        if artist_id.isdigit():
+            raw_items, ok = await fetch_itunes_json(
+                http,
+                ITUNES_LOOKUP_URL,
+                {"id": artist_id, "entity": "song", "limit": 50},
+            )
+        else:
+            raw_items, ok = await fetch_itunes_json(
+                http,
+                ITUNES_SEARCH_URL,
+                {
+                    "term": artist_name,
+                    "media": "music",
+                    "entity": "song",
+                    "attribute": "artistTerm",
+                    "limit": 40,
+                },
+            )
+        items = [normalize_itunes_fn(x) for x in raw_items]
+        filtered = [
+            s
+            for s in items
+            if s.get("type") == "song"
+            and artist_matches(s.get("artist", ""), artist_name)
+            and not is_noisy_track(s.get("title", ""), s.get("artist", ""), artist_name)
+        ]
+        return (filtered, ok)
 
+    loop = asyncio.get_running_loop()
     ytm_tracks, it_tracks = await asyncio.gather(
-        asyncio.to_thread(_ytm_artist_tracks_sync, artist_id, artist_name),
+        loop.run_in_executor(_SEARCH_EXECUTOR, _ytm_artist_tracks_sync, artist_id, artist_name),
         fetch_itunes_artist_songs(),
         return_exceptions=True,
     )
 
     yt_list = ytm_tracks if isinstance(ytm_tracks, list) else []
-    it_list = it_tracks if isinstance(it_tracks, list) else []
+    it_list, _ = it_tracks if isinstance(it_tracks, tuple) else ([], False)
 
     it_by_key = {_dedupe_key(s["title"], s["artist"]): s for s in it_list}
     merged: list[dict[str, Any]] = []
@@ -613,62 +713,71 @@ async def unified_search(
     normalize_itunes_fn: Any,
     country: str = "US",
 ) -> dict[str, Any]:
-    """Search iTunes + YouTube Music with strict relevance filtering & ranking."""
+    """Search iTunes + YouTube Music with strict relevance filtering, rate limiting & artist artwork fallback."""
     clean_term = term.strip()
 
-    async def fetch_itunes(entity: str, limit: int) -> list[dict[str, Any]]:
-        try:
-            resp = await http.get(
-                ITUNES_SEARCH_URL,
-                params={
-                    "term": clean_term,
-                    "media": "music",
-                    "entity": entity,
-                    "limit": limit,
-                    "country": country.upper(),
-                },
-            )
-            if resp.status_code == 200:
-                return [normalize_itunes_fn(x) for x in resp.json().get("results", [])]
-        except httpx.HTTPError:
-            pass
-        return []
+    async def fetch_itunes(entity: str, limit: int) -> tuple[list[dict[str, Any]], bool]:
+        raw_items, ok = await fetch_itunes_json(
+            http,
+            ITUNES_SEARCH_URL,
+            {
+                "term": clean_term,
+                "media": "music",
+                "entity": entity,
+                "limit": limit,
+                "country": country.upper(),
+            },
+        )
+        return ([normalize_itunes_fn(x) for x in raw_items], ok)
 
-    it_songs, it_albums, it_artists, ytm_bundle = await asyncio.gather(
+    # A-1: reduce per-search iTunes calls (song + album; artists come reliably from YTM with portraits)
+    loop = asyncio.get_running_loop()
+    it_songs, it_albums, ytm_bundle = await asyncio.gather(
         fetch_itunes("song", 28),
         fetch_itunes("album", 10),
-        fetch_itunes("musicArtist", 8),
-        asyncio.to_thread(_ytm_search_bundle_sync, clean_term),
+        loop.run_in_executor(_SEARCH_EXECUTOR, _ytm_search_bundle_sync, clean_term),
         return_exceptions=True,
     )
 
-    songs_it = it_songs if isinstance(it_songs, list) else []
-    albums_it = it_albums if isinstance(it_albums, list) else []
-    artists_it = it_artists if isinstance(it_artists, list) else []
+    songs_it, ok_songs = it_songs if isinstance(it_songs, tuple) else ([], False)
+    albums_it, ok_albums = it_albums if isinstance(it_albums, tuple) else ([], False)
+    partial = not (ok_songs and ok_albums)
     ytm_raw = ytm_bundle if isinstance(ytm_bundle, dict) else {"songs": [], "artists": [], "albums": []}
 
     # Merge artists first so we know if query targets a specific artist
     ytm_artists = [a for a in (normalize_ytm_artist(x) for x in ytm_raw.get("artists", [])) if a]
-    ytm_artist_by_name = {a["name"].strip().lower(): a for a in ytm_artists}
+    ytm_artist_by_norm = {_normalize_text(a["name"]): a for a in ytm_artists}
+
+    # Pre-normalize YTM songs early so artist artwork can fall back to the artist's song/album cover
+    ytm_songs = [s for s in (normalize_ytm_song(x) for x in ytm_raw.get("songs", [])) if s]
 
     merged_artists: list[dict[str, Any]] = []
     seen_artists: set[str] = set()
     q_norm = _normalize_text(clean_term)
 
-    for a in ytm_artists + artists_it:
+    for a in ytm_artists:
         name = (a.get("name") or "").strip()
         k = name.lower()
         if not k or k in seen_artists:
             continue
-        # Ensure artist name actually relates to the query
         a_norm = _normalize_text(name)
         q_tokens = [tok for tok in q_norm.split(" ") if len(tok) >= 2]
         if q_tokens and not any(tok in a_norm for tok in q_tokens):
             continue
         seen_artists.add(k)
-        if not a.get("proxiedArtworkUrl") and k in ytm_artist_by_name:
-            a["artworkUrl"] = ytm_artist_by_name[k].get("artworkUrl")
-            a["proxiedArtworkUrl"] = ytm_artist_by_name[k].get("proxiedArtworkUrl")
+        if not a.get("proxiedArtworkUrl"):
+            matched_ytm = ytm_artist_by_norm.get(a_norm)
+            if matched_ytm and matched_ytm.get("proxiedArtworkUrl"):
+                a["artworkUrl"] = matched_ytm.get("artworkUrl")
+                a["proxiedArtworkUrl"] = matched_ytm.get("proxiedArtworkUrl")
+            else:
+                song_art = next(
+                    (s for s in (ytm_songs + songs_it) if artist_matches(s.get("artist", ""), name) and s.get("proxiedArtworkUrl")),
+                    None,
+                )
+                if song_art:
+                    a["artworkUrl"] = song_art.get("artworkUrl")
+                    a["proxiedArtworkUrl"] = song_art.get("proxiedArtworkUrl")
         merged_artists.append(a)
 
     merged_artists.sort(
@@ -687,7 +796,6 @@ async def unified_search(
     )
 
     # Merge, filter spam, and rank songs by strict relevance
-    ytm_songs = [s for s in (normalize_ytm_song(x) for x in ytm_raw.get("songs", [])) if s]
     ytm_by_key: dict[str, dict[str, Any]] = {}
     for s in ytm_songs:
         ytm_by_key.setdefault(_dedupe_key(s["title"], s["artist"]), s)
@@ -741,4 +849,5 @@ async def unified_search(
         "artists": merged_artists[:10],
         "albums": merged_albums[:12],
         "songs": merged_songs[:45],
+        "partial": partial,
     }

@@ -3,6 +3,7 @@ import { ChevronRight, Clock, Search, Trash2, UserRound, X } from "lucide-react"
 import { usePlayer } from "../context/PlayerContext";
 import { CURATED_MOODS, fetchCategoryArtworks, searchUnified } from "../services/api";
 import type { Album, ArtistItem, Track, UnifiedSearchResponse } from "../types/music";
+import { Artwork } from "../components/common/Artwork";
 import { TrackCard, TrackRow } from "../components/common/TrackCard";
 
 const RECENT_SEARCH_KEY = "appmus_recent_searches_v2";
@@ -42,12 +43,12 @@ export const SearchView: React.FC = () => {
   );
 
   useEffect(() => {
-    let active = true;
-    fetchCategoryArtworks().then((arts) => {
-      if (active) setCategoryArt(arts);
+    const controller = new AbortController();
+    fetchCategoryArtworks(controller.signal).then((arts) => {
+      if (!controller.signal.aborted) setCategoryArt(arts);
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 
@@ -61,44 +62,42 @@ export const SearchView: React.FC = () => {
 
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (trimmed.length < 2) {
       setData(null);
+      setLoading(false);
       return;
     }
 
-    let latestArt: string | undefined;
+    const controller = new AbortController();
     const searchTimer = window.setTimeout(async () => {
       setLoading(true);
       try {
-        const res = await searchUnified(trimmed);
+        const res = await searchUnified(trimmed, controller.signal);
+        if (controller.signal.aborted) return;
         setData(res);
-        latestArt =
-          res.artists[0]?.proxiedArtworkUrl ||
+        const latestArt =
           res.artists[0]?.artworkUrl ||
-          res.songs[0]?.proxiedArtworkUrl ||
-          res.songs[0]?.artworkUrl;
-      } catch {
-        setData({ topResult: null, artists: [], albums: [], songs: [] });
+          res.artists[0]?.proxiedArtworkUrl ||
+          res.songs[0]?.artworkUrl ||
+          res.songs[0]?.proxiedArtworkUrl;
+        pushRecentEntry({
+          key: `query:${trimmed.toLowerCase()}`,
+          kind: "query",
+          term: trimmed,
+          artworkUrl: latestArt,
+        });
+      } catch (err) {
+        if (!controller.signal.aborted && (err as Error).name !== "AbortError") {
+          setData({ topResult: null, artists: [], albums: [], songs: [] });
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
-    }, 280);
-
-    const historyTimer =
-      trimmed.length >= 2
-        ? window.setTimeout(() => {
-            pushRecentEntry({
-              key: `query:${trimmed.toLowerCase()}`,
-              kind: "query",
-              term: trimmed,
-              artworkUrl: latestArt,
-            });
-          }, 1200)
-        : null;
+    }, 350);
 
     return () => {
       window.clearTimeout(searchTimer);
-      if (historyTimer !== null) window.clearTimeout(historyTimer);
+      controller.abort();
     };
   }, [query]);
 
@@ -238,8 +237,6 @@ export const SearchView: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
                 {recentSearches.map((entry) => {
                   if (entry.kind === "artist") {
-                    const art =
-                      entry.artist.proxiedArtworkUrl || entry.artist.artworkUrl;
                     return (
                       <div
                         key={entry.key}
@@ -253,15 +250,12 @@ export const SearchView: React.FC = () => {
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-11 h-11 rounded-full overflow-hidden bg-zinc-700 shrink-0 flex items-center justify-center">
-                            {art ? (
-                              <img
-                                src={art}
-                                alt={entry.artist.name}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <UserRound className="w-5 h-5 text-white/60" />
-                            )}
+                            <Artwork
+                              urls={[entry.artist.artworkUrl, entry.artist.proxiedArtworkUrl]}
+                              alt={entry.artist.name}
+                              className="w-full h-full object-cover"
+                              fallback={<UserRound className="w-5 h-5 text-white/60" />}
+                            />
                           </div>
                           <div className="min-w-0">
                             <p className="text-sm font-semibold truncate">{entry.artist.name}</p>
@@ -281,8 +275,6 @@ export const SearchView: React.FC = () => {
                   }
 
                   if (entry.kind === "song") {
-                    const art =
-                      entry.track.proxiedArtworkUrl || entry.track.artworkUrl;
                     return (
                       <div
                         key={entry.key}
@@ -296,13 +288,11 @@ export const SearchView: React.FC = () => {
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-11 h-11 rounded-lg overflow-hidden bg-zinc-700 shrink-0">
-                            {art && (
-                              <img
-                                src={art}
-                                alt={entry.track.title}
-                                className="w-full h-full object-cover"
-                              />
-                            )}
+                            <Artwork
+                              urls={[entry.track.artworkUrl, entry.track.proxiedArtworkUrl]}
+                              alt={entry.track.title}
+                              className="w-full h-full object-cover"
+                            />
                           </div>
                           <div className="min-w-0">
                             <p className="text-sm font-semibold truncate">{entry.track.title}</p>
@@ -336,15 +326,12 @@ export const SearchView: React.FC = () => {
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="w-11 h-11 rounded-lg overflow-hidden bg-zinc-200 dark:bg-white/10 shrink-0 flex items-center justify-center text-zinc-500 dark:text-zinc-300">
-                          {entry.artworkUrl ? (
-                            <img
-                              src={entry.artworkUrl}
-                              alt={entry.term}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <Clock className="w-4 h-4" />
-                          )}
+                          <Artwork
+                            urls={[entry.artworkUrl]}
+                            alt={entry.term}
+                            className="w-full h-full object-cover"
+                            fallback={<Clock className="w-4 h-4" />}
+                          />
                         </div>
                         <div className="min-w-0">
                           <p className="text-sm font-semibold truncate">{entry.term}</p>
@@ -380,11 +367,11 @@ export const SearchView: React.FC = () => {
                     className={`relative overflow-hidden rounded-xl aspect-[16/10] p-3.5 flex items-end text-left bg-gradient-to-br ${tile.gradient} text-white shadow-md hover:scale-[1.02] active:scale-[0.98] transition-transform group`}
                   >
                     {art && (
-                      <img
-                        src={art}
+                      <Artwork
+                        urls={[art]}
                         alt={tile.title}
-                        loading="lazy"
                         className="absolute inset-0 w-full h-full object-cover object-center mix-blend-luminosity opacity-55 group-hover:scale-105 transition-transform duration-300 pointer-events-none"
+                        fallback={null}
                       />
                     )}
                     <div
@@ -426,19 +413,15 @@ export const SearchView: React.FC = () => {
                     className="w-full max-w-[280px] p-5 rounded-2xl bg-zinc-100/90 dark:bg-[#1C1C1E] text-left hover:opacity-95 transition flex flex-col gap-4 group"
                   >
                     <div className="w-24 h-24 rounded-full overflow-hidden bg-zinc-300 dark:bg-zinc-800 flex items-center justify-center shadow-md">
-                      {(data.topResult.item as ArtistItem).proxiedArtworkUrl ||
-                      (data.topResult.item as ArtistItem).artworkUrl ? (
-                        <img
-                          src={
-                            (data.topResult.item as ArtistItem).proxiedArtworkUrl ||
-                            (data.topResult.item as ArtistItem).artworkUrl
-                          }
-                          alt={(data.topResult.item as ArtistItem).name}
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <UserRound className="w-10 h-10 text-zinc-500" />
-                      )}
+                      <Artwork
+                        urls={[
+                          (data.topResult.item as ArtistItem).artworkUrl,
+                          (data.topResult.item as ArtistItem).proxiedArtworkUrl,
+                        ]}
+                        alt={(data.topResult.item as ArtistItem).name}
+                        className="w-full h-full object-cover"
+                        fallback={<UserRound className="w-10 h-10 text-zinc-500" />}
+                      />
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
@@ -486,7 +469,6 @@ export const SearchView: React.FC = () => {
               <h2 className="text-xl font-bold sf-display">Artists</h2>
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-4">
                 {data.artists.map((artist) => {
-                  const art = artist.proxiedArtworkUrl || artist.artworkUrl;
                   return (
                     <button
                       key={artist.id}
@@ -495,18 +477,16 @@ export const SearchView: React.FC = () => {
                       className="group text-center flex flex-col items-center gap-2.5 focus:outline-none"
                     >
                       <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-full overflow-hidden bg-zinc-200 dark:bg-[#1C1C1E] shadow-md flex items-center justify-center group-hover:scale-[1.03] transition-transform">
-                        {art ? (
-                          <img
-                            src={art}
-                            alt={artist.name}
-                            loading="lazy"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="text-2xl font-bold text-zinc-500 dark:text-zinc-400 sf-display">
-                            {artist.name.slice(0, 2).toUpperCase()}
-                          </span>
-                        )}
+                        <Artwork
+                          urls={[artist.artworkUrl, artist.proxiedArtworkUrl]}
+                          alt={artist.name}
+                          className="w-full h-full object-cover"
+                          fallback={
+                            <span className="text-2xl font-bold text-zinc-500 dark:text-zinc-400 sf-display">
+                              {artist.name.slice(0, 2).toUpperCase()}
+                            </span>
+                          }
+                        />
                       </div>
                       <div className="w-full min-w-0">
                         <p className="text-sm font-medium truncate group-hover:text-[#FA243C] dark:group-hover:text-[#FA2D48] transition-colors">
@@ -529,7 +509,6 @@ export const SearchView: React.FC = () => {
               <h2 className="text-xl font-bold sf-display">Albums</h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
                 {data.albums.slice(0, 6).map((album) => {
-                  const art = album.artworkUrlHD || album.proxiedArtworkUrl || album.artworkUrl;
                   return (
                     <button
                       key={album.id}
@@ -538,16 +517,11 @@ export const SearchView: React.FC = () => {
                       className="group text-left w-full focus:outline-none"
                     >
                       <div className="aspect-square rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-md">
-                        {art ? (
-                          <img
-                            src={art}
-                            alt={album.title}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                          />
-                        ) : (
-                          <div className="w-full h-full bg-zinc-800" />
-                        )}
+                        <Artwork
+                          urls={[album.artworkUrl, album.proxiedArtworkUrl, album.artworkUrlHD]}
+                          alt={album.title}
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                        />
                       </div>
                       <p className="mt-2 text-sm font-medium truncate">{album.title}</p>
                       <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">

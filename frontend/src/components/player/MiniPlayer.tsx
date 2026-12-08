@@ -14,6 +14,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { usePlaybackTime, usePlayer } from "../../context/PlayerContext";
+import { Artwork } from "../common/Artwork";
 
 const MiniProgressHairline: React.FC<{ fallbackDurationMs: number }> = ({
   fallbackDurationMs,
@@ -51,8 +52,6 @@ export const MiniPlayer: React.FC = () => {
   } = usePlayer();
 
   if (!currentTrack || isNowPlayingOpen) return null;
-
-  const art = currentTrack.proxiedArtworkUrl || currentTrack.artworkUrl;
 
   return (
     <div
@@ -143,11 +142,13 @@ export const MiniPlayer: React.FC = () => {
           className="flex items-center gap-2.5 min-w-0 flex-1 px-2 py-0.5 rounded-full hover:bg-black/[0.04] dark:hover:bg-white/[0.07] transition text-left"
         >
           <div className="w-8 h-8 rounded-md overflow-hidden shrink-0 bg-zinc-800 flex items-center justify-center shadow-sm">
-            {art ? (
-              <img src={art} alt={currentTrack.album} className="w-full h-full object-cover" />
-            ) : (
-              <Disc3 className="w-4 h-4 text-white/50" />
-            )}
+            <Artwork
+              urls={[currentTrack.artworkUrl, currentTrack.proxiedArtworkUrl]}
+              alt={currentTrack.album}
+              eager
+              className="w-full h-full object-cover"
+              fallback={<Disc3 className="w-4 h-4 text-white/50" />}
+            />
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-zinc-900 dark:text-white truncate leading-tight">

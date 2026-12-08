@@ -10,6 +10,10 @@ venv/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm
 npm-debug.log*
 
 # Environment & OS

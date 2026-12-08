@@ -8,6 +8,7 @@ import {
   searchUnified,
 } from "../services/api";
 import type { CollectionSummary, Track } from "../types/music";
+import { Artwork } from "../components/common/Artwork";
 import { TrackRow } from "../components/common/TrackCard";
 
 interface CollectionDetailViewProps {
@@ -24,36 +25,36 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
 
     const loadTracks = async () => {
       if (collection.artistId && collection.artistName) {
-        return lookupArtistTracks(collection.artistId, collection.artistName);
+        return lookupArtistTracks(collection.artistId, collection.artistName, controller.signal);
       }
       if (collection.albumId) {
         if (collection.albumSource === "ytmusic" || collection.albumId.startsWith("MPREb_")) {
-          return lookupYtMusicAlbum(collection.albumId);
+          return lookupYtMusicAlbum(collection.albumId, controller.signal);
         }
-        return lookupAlbumTracks(collection.albumId);
+        return lookupAlbumTracks(collection.albumId, controller.signal);
       }
-      const res = await searchUnified(collection.query);
+      const res = await searchUnified(collection.query, controller.signal);
       return res.songs;
     };
 
     loadTracks()
       .then((res) => {
-        if (active) setTracks(res);
+        if (!controller.signal.aborted) setTracks(res);
       })
-      .catch(() => {
-        if (active) setTracks([]);
+      .catch((err) => {
+        if (!controller.signal.aborted && (err as Error).name !== "AbortError") setTracks([]);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [
     collection.albumId,
@@ -75,9 +76,6 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
     void playTrack(shuffled[0], shuffled);
   };
 
-  const coverArt =
-    collection.coverUrl || tracks[0]?.artworkUrlHD || tracks[0]?.proxiedArtworkUrl;
-
   return (
     <div className="space-y-8">
       <button
@@ -93,17 +91,16 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
         <div
           className={`w-48 h-48 sm:w-56 sm:h-56 rounded-2xl overflow-hidden shrink-0 shadow-2xl bg-gradient-to-br ${collection.gradient} flex items-center justify-center`}
         >
-          {coverArt ? (
-            <img
-              src={coverArt}
-              alt={collection.title}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <span className="text-lg font-bold text-white/90 px-4 text-center sf-display">
-              {collection.title}
-            </span>
-          )}
+          <Artwork
+            urls={[collection.coverUrl, tracks[0]?.artworkUrl, tracks[0]?.proxiedArtworkUrl]}
+            alt={collection.title}
+            className="w-full h-full object-cover"
+            fallback={
+              <span className="text-lg font-bold text-white/90 px-4 text-center sf-display">
+                {collection.title}
+              </span>
+            }
+          />
         </div>
 
         <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">

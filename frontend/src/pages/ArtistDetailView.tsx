@@ -14,6 +14,7 @@ import { usePlayer } from "../context/PlayerContext";
 import { DEFAULT_PALETTE, extractPaletteFromImage } from "../engine/colorExtractor";
 import { fetchArtistProfile } from "../services/api";
 import type { ArtistItem, ArtistProfile, ArtistRelease, PaletteColors } from "../types/music";
+import { Artwork } from "../components/common/Artwork";
 
 interface ArtistDetailViewProps {
   artist: ArtistItem;
@@ -30,15 +31,15 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
   const [starred, setStarred] = useState(false);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
     setShowAllSongs(false);
-    fetchArtistProfile(artist.id, artist.name, artist.artworkUrl)
+    fetchArtistProfile(artist.id, artist.name, artist.artworkUrl, controller.signal)
       .then((res) => {
-        if (active) setProfile(res);
+        if (!controller.signal.aborted) setProfile(res);
       })
-      .catch(() => {
-        if (active) {
+      .catch((err) => {
+        if (!controller.signal.aborted && (err as Error).name !== "AbortError") {
           setProfile({
             id: artist.id,
             name: artist.name,
@@ -49,23 +50,29 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
         }
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [artist.id, artist.name, artist.artworkUrl]);
 
-  const avatarSrc =
+  const avatarUrls = [
+    profile?.avatarUrl,
+    profile?.proxiedAvatarUrl,
+    artist.artworkUrl,
+    artist.proxiedArtworkUrl,
+  ];
+  const colorAvatarSrc =
     profile?.proxiedAvatarUrl ||
-    profile?.avatarUrl ||
     artist.proxiedArtworkUrl ||
+    profile?.avatarUrl ||
     artist.artworkUrl;
   const bannerSrc = profile?.proxiedBannerUrl || profile?.bannerUrl;
 
   // Dynamically tint the artist header gradient from the artist's portrait/banner
   useEffect(() => {
-    const colorSrc = avatarSrc || bannerSrc;
+    const colorSrc = colorAvatarSrc || bannerSrc;
     if (!colorSrc) {
       setHeaderPalette(["#4b4528", "#2d2a1b", "#1c1b15", "#141414", "#6b6137"]);
       return;
@@ -77,7 +84,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
     return () => {
       cancelled = true;
     };
-  }, [avatarSrc, bannerSrc]);
+  }, [colorAvatarSrc, bannerSrc]);
 
   const tracks = profile?.tracks ?? [];
   const visibleSongs = showAllSongs ? tracks : tracks.slice(0, 9);
@@ -157,15 +164,13 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
         {/* Centered Artist Avatar, Name, and Action Buttons */}
         <div className="relative z-10 flex flex-col items-center text-center mt-4">
           <div className="w-40 h-40 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-zinc-800 shadow-[0_20px_50px_rgba(0,0,0,0.55)] ring-1 ring-white/20 flex items-center justify-center">
-            {avatarSrc ? (
-              <img
-                src={avatarSrc}
-                alt={profile?.name ?? artist.name}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <UserRound className="w-16 h-16 text-white/40" />
-            )}
+            <Artwork
+              urls={avatarUrls}
+              alt={profile?.name ?? artist.name}
+              eager
+              className="w-full h-full object-cover"
+              fallback={<UserRound className="w-16 h-16 text-white/40" />}
+            />
           </div>
 
           <h1 className="mt-5 text-3xl sm:text-5xl font-extrabold sf-display tracking-tight">
@@ -244,8 +249,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                     className="flex items-center gap-4 text-left group w-full min-w-0"
                   >
                     <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-xl overflow-hidden bg-zinc-800 shadow-lg shrink-0">
-                      <img
-                        src={latest.artworkUrlHD || latest.proxiedArtworkUrl || latest.artworkUrl}
+                      <Artwork
+                        urls={[latest.artworkUrl, latest.proxiedArtworkUrl, latest.artworkUrlHD]}
                         alt={latest.title}
                         className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform"
                       />
@@ -284,7 +289,6 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-5 gap-y-1">
                     {visibleSongs.map((track) => {
                       const isCurrent = currentTrack?.id === track.id;
-                      const art = track.proxiedArtworkUrl || track.artworkUrl;
                       return (
                         <button
                           key={track.id}
@@ -293,14 +297,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                           className="w-full min-w-0 flex items-center gap-3 py-2 px-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition text-left group overflow-hidden"
                         >
                           <div className="w-11 h-11 rounded-md overflow-hidden bg-zinc-800 shrink-0 relative">
-                            {art && (
-                              <img
-                                src={art}
-                                alt={track.album}
-                                loading="lazy"
-                                className="w-full h-full object-cover"
-                              />
-                            )}
+                            <Artwork
+                              urls={[track.artworkUrl, track.proxiedArtworkUrl]}
+                              alt={track.album}
+                              className="w-full h-full object-cover"
+                            />
                             {isCurrent && isPlaying && (
                               <span className="absolute inset-0 bg-black/45 flex items-center justify-center text-white text-xs font-bold">
                                 ▶
@@ -354,10 +355,9 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                       className="group text-left focus:outline-none"
                     >
                       <div className="aspect-square rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-md">
-                        <img
-                          src={alb.artworkUrlHD || alb.proxiedArtworkUrl || alb.artworkUrl}
+                        <Artwork
+                          urls={[alb.artworkUrl, alb.proxiedArtworkUrl, alb.artworkUrlHD]}
                           alt={alb.title}
-                          loading="lazy"
                           className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                         />
                       </div>
@@ -384,10 +384,9 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                       className="group text-left focus:outline-none"
                     >
                       <div className="aspect-square rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-md">
-                        <img
-                          src={s.artworkUrlHD || s.proxiedArtworkUrl || s.artworkUrl}
+                        <Artwork
+                          urls={[s.artworkUrl, s.proxiedArtworkUrl, s.artworkUrlHD]}
                           alt={s.title}
-                          loading="lazy"
                           className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                         />
                       </div>

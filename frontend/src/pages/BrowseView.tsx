@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { CURATED_MOODS, fetchCategoryArtworks, searchSongs } from "../services/api";
 import type { Track } from "../types/music";
+import { Artwork } from "../components/common/Artwork";
 import { TrackCard } from "../components/common/TrackCard";
 
 export const BrowseView: React.FC = () => {
@@ -10,30 +11,30 @@ export const BrowseView: React.FC = () => {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    fetchCategoryArtworks().then((arts) => {
-      if (active) setArtMap(arts);
+    const controller = new AbortController();
+    fetchCategoryArtworks(controller.signal).then((arts) => {
+      if (!controller.signal.aborted) setArtMap(arts);
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
-    searchSongs(selectedMood.query, 15)
+    searchSongs(selectedMood.query, 15, controller.signal)
       .then((res) => {
-        if (active) setTracks(res);
+        if (!controller.signal.aborted) setTracks(res);
       })
-      .catch(() => {
-        if (active) setTracks([]);
+      .catch((err) => {
+        if (!controller.signal.aborted && (err as Error).name !== "AbortError") setTracks([]);
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [selectedMood]);
 
@@ -61,11 +62,11 @@ export const BrowseView: React.FC = () => {
               }`}
             >
               {art && (
-                <img
-                  src={art}
+                <Artwork
+                  urls={[art]}
                   alt={mood.title}
-                  loading="lazy"
                   className="absolute inset-0 w-full h-full object-cover mix-blend-luminosity opacity-50 pointer-events-none"
+                  fallback={null}
                 />
               )}
               <div

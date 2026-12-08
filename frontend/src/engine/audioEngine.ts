@@ -259,11 +259,36 @@ class AudioEngine {
     }
   }
 
+  private abs(url: string): string {
+    try {
+      return typeof window !== "undefined" ? new URL(url, window.location.href).href : url;
+    } catch {
+      return url;
+    }
+  }
+
+  /**
+   * Warm standby deck with upcoming track audio bytes so skipping feels instant.
+   */
+  preload(url: string): void {
+    const conn = typeof navigator !== "undefined"
+      ? (navigator as unknown as { connection?: { saveData?: boolean } }).connection
+      : undefined;
+    if (conn?.saveData) return;
+
+    const { standby } = this.ensureDecks();
+    const target = this.abs(url);
+    if (standby.src === target) return;
+    standby.src = url;
+    standby.load();
+  }
+
   async loadAndPlay(url: string, options?: { crossfadeSeconds?: number; startAt?: number }): Promise<void> {
     const { active, standby } = this.ensureDecks();
     this.ensureWebAudioGraph();
     this.clearStallTimer();
 
+    const targetAbs = this.abs(url);
     const fadeSec = Math.max(0, Math.min(12, options?.crossfadeSeconds ?? 0));
     const shouldCrossfade = fadeSec > 0 && this.isPlayingState && Boolean(active.src);
 
@@ -273,8 +298,10 @@ class AudioEngine {
       const outgoingEl = active;
       const now = this.ctx.currentTime;
 
-      standby.src = url;
-      standby.load();
+      if (standby.src !== targetAbs) {
+        standby.src = url;
+        standby.load();
+      }
       if (options?.startAt && options.startAt > 0) {
         standby.currentTime = options.startAt;
       }
@@ -298,7 +325,27 @@ class AudioEngine {
       return;
     }
 
-    // Standard gapless instant swap on active deck
+    // Fast instant deck swap if standby already buffered this exact upcoming URL
+    if (standby.src === targetAbs && standby.readyState >= 2) {
+      active.pause();
+      this.activeDeckKey = this.activeDeckKey === "A" ? "B" : "A";
+      if (this.ctx && this.deckGainA && this.deckGainB) {
+        const nextActiveGain = this.activeDeckKey === "A" ? this.deckGainA : this.deckGainB;
+        const nextStandbyGain = this.activeDeckKey === "A" ? this.deckGainB : this.deckGainA;
+        nextActiveGain.gain.setValueAtTime(1, this.ctx.currentTime);
+        nextStandbyGain.gain.setValueAtTime(0, this.ctx.currentTime);
+      }
+      if (options?.startAt && options.startAt > 0) {
+        standby.currentTime = options.startAt;
+      } else {
+        standby.currentTime = 0;
+      }
+      await standby.play();
+      this.isPlayingState = true;
+      return;
+    }
+
+    // Standard gapless swap on active deck
     standby.pause();
     if (this.ctx && this.deckGainA && this.deckGainB) {
       const activeGain = this.activeDeckKey === "A" ? this.deckGainA : this.deckGainB;
@@ -307,7 +354,7 @@ class AudioEngine {
       standbyGain.gain.setValueAtTime(0, this.ctx.currentTime);
     }
 
-    if (active.src !== url) {
+    if (active.src !== targetAbs) {
       active.src = url;
       active.load();
     }

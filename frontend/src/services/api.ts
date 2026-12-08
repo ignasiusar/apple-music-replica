@@ -13,23 +13,25 @@ export async function fetchRecommendations(
   artists: string[],
   artistId?: string | null,
   genres: string[] = [],
+  signal?: AbortSignal,
 ): Promise<RecommendationsResponse> {
   const params = new URLSearchParams();
   if (artists.length > 0) params.set("artists", artists.join(","));
   if (artistId) params.set("artist_id", artistId);
   if (genres.length > 0) params.set("genres", genres.join(","));
   try {
-    const res = await fetch(`/api/recommendations?${params.toString()}`);
+    const res = await fetch(`/api/recommendations?${params.toString()}`, { signal });
     if (!res.ok) return { relatedArtists: [], tracks: [] };
     return (await res.json()) as RecommendationsResponse;
-  } catch {
+  } catch (err) {
+    if ((err as Error).name === "AbortError") throw err;
     return { relatedArtists: [], tracks: [] };
   }
 }
 
-export async function fetchCategoryArtworks(): Promise<Record<string, string>> {
+export async function fetchCategoryArtworks(signal?: AbortSignal): Promise<Record<string, string>> {
   try {
-    const res = await fetch("/api/category-art");
+    const res = await fetch("/api/category-art", { signal });
     if (!res.ok) return {};
     return (await res.json()) as Record<string, string>;
   } catch {
@@ -37,18 +39,24 @@ export async function fetchCategoryArtworks(): Promise<Record<string, string>> {
   }
 }
 
-export async function searchUnified(term: string): Promise<UnifiedSearchResponse> {
+export async function searchUnified(
+  term: string,
+  signal?: AbortSignal,
+): Promise<UnifiedSearchResponse> {
   const params = new URLSearchParams({ term });
-  const res = await fetch(`/api/search?${params.toString()}`);
+  const res = await fetch(`/api/search?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`Unified search failed (${res.status})`);
   }
   return (await res.json()) as UnifiedSearchResponse;
 }
 
-export async function lookupYtMusicAlbum(browseId: string): Promise<Track[]> {
+export async function lookupYtMusicAlbum(
+  browseId: string,
+  signal?: AbortSignal,
+): Promise<Track[]> {
   const params = new URLSearchParams({ browse_id: browseId });
-  const res = await fetch(`/api/ytmusic/album?${params.toString()}`);
+  const res = await fetch(`/api/ytmusic/album?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`YTM album lookup failed (${res.status})`);
   }
@@ -59,12 +67,13 @@ export async function lookupYtMusicAlbum(browseId: string): Promise<Track[]> {
 export async function lookupArtistTracks(
   artistId: string,
   artistName: string,
+  signal?: AbortSignal,
 ): Promise<Track[]> {
   const params = new URLSearchParams({
     artist_id: artistId,
     artist_name: artistName,
   });
-  const res = await fetch(`/api/artist/tracks?${params.toString()}`);
+  const res = await fetch(`/api/artist/tracks?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`Artist tracks lookup failed (${res.status})`);
   }
@@ -76,6 +85,7 @@ export async function fetchArtistProfile(
   artistId: string,
   artistName: string,
   avatarUrl?: string,
+  signal?: AbortSignal,
 ): Promise<ArtistProfile> {
   const params = new URLSearchParams({
     artist_id: artistId,
@@ -84,7 +94,7 @@ export async function fetchArtistProfile(
   if (avatarUrl) {
     params.set("avatar_url", avatarUrl);
   }
-  const res = await fetch(`/api/artist/profile?${params.toString()}`);
+  const res = await fetch(`/api/artist/profile?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`Artist profile lookup failed (${res.status})`);
   }
@@ -113,9 +123,13 @@ export async function resolveFullStream(
   return (await res.json()) as ResolvedStreamResponse;
 }
 
-export async function searchSongs(term: string, limit = 25): Promise<Track[]> {
+export async function searchSongs(
+  term: string,
+  limit = 25,
+  signal?: AbortSignal,
+): Promise<Track[]> {
   const params = new URLSearchParams({ term, entity: "song", limit: String(limit) });
-  const res = await fetch(`/api/itunes/search?${params.toString()}`);
+  const res = await fetch(`/api/itunes/search?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`Search failed (${res.status})`);
   }
@@ -123,9 +137,13 @@ export async function searchSongs(term: string, limit = 25): Promise<Track[]> {
   return data.results.filter((item) => Boolean(item.id && item.title));
 }
 
-export async function searchAlbums(term: string, limit = 16): Promise<Album[]> {
+export async function searchAlbums(
+  term: string,
+  limit = 16,
+  signal?: AbortSignal,
+): Promise<Album[]> {
   const params = new URLSearchParams({ term, entity: "album", limit: String(limit) });
-  const res = await fetch(`/api/itunes/search?${params.toString()}`);
+  const res = await fetch(`/api/itunes/search?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`Album search failed (${res.status})`);
   }
@@ -133,9 +151,12 @@ export async function searchAlbums(term: string, limit = 16): Promise<Album[]> {
   return data.results.filter((item) => Boolean(item.id && item.title));
 }
 
-export async function lookupAlbumTracks(albumId: string): Promise<Track[]> {
+export async function lookupAlbumTracks(
+  albumId: string,
+  signal?: AbortSignal,
+): Promise<Track[]> {
   const params = new URLSearchParams({ id: albumId, entity: "song", limit: "40" });
-  const res = await fetch(`/api/itunes/lookup?${params.toString()}`);
+  const res = await fetch(`/api/itunes/lookup?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`Album lookup failed (${res.status})`);
   }
@@ -146,6 +167,7 @@ export async function lookupAlbumTracks(albumId: string): Promise<Track[]> {
 export async function fetchLyrics(
   track: Track,
   videoId?: string | null,
+  signal?: AbortSignal,
 ): Promise<LyricsResponse> {
   const params = new URLSearchParams({
     track_name: track.title,
@@ -160,7 +182,7 @@ export async function fetchLyrics(
   if (videoId) {
     params.set("video_id", videoId);
   }
-  const res = await fetch(`/api/lyrics?${params.toString()}`);
+  const res = await fetch(`/api/lyrics?${params.toString()}`, { signal });
   if (!res.ok) {
     return {
       found: false,

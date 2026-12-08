@@ -4,6 +4,7 @@ import { usePlayer } from "../context/PlayerContext";
 import { getTopArtists, getTopGenres } from "../engine/tasteEngine";
 import { fetchCategoryArtworks, fetchRecommendations, searchSongs } from "../services/api";
 import type { ArtistItem, RecommendationsResponse, Track } from "../types/music";
+import { Artwork } from "../components/common/Artwork";
 import { TrackCard } from "../components/common/TrackCard";
 
 export const HomeView: React.FC = () => {
@@ -22,25 +23,26 @@ export const HomeView: React.FC = () => {
   const artistsKey = topArtists.map((a) => a.name).join(",");
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
     Promise.all([
-      fetchCategoryArtworks(),
+      fetchCategoryArtworks(controller.signal),
       fetchRecommendations(
         topArtists.map((a) => a.name),
         primaryArtist?.artistId,
         topGenres,
-      ),
-      searchSongs("Daft Punk Tame Impala Frank Ocean", 10).catch(() => []),
+        controller.signal,
+      ).catch(() => ({ relatedArtists: [], tracks: [] })),
+      searchSongs("Daft Punk Tame Impala Frank Ocean", 10, controller.signal).catch(() => []),
     ]).then(([arts, recData, fallbackMix]) => {
-      if (!active) return;
+      if (controller.signal.aborted) return;
       setArtMap(arts);
       setRecs(recData);
       setMadeForYou(recData.tracks.length > 0 ? recData.tracks : fallbackMix);
       setLoading(false);
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [artistsKey, primaryArtist?.artistId]);
 
@@ -136,11 +138,11 @@ export const HomeView: React.FC = () => {
               className="group relative w-full aspect-[3/4] rounded-2xl overflow-hidden shadow-lg bg-zinc-900 text-white flex flex-col justify-end text-center hover:scale-[1.015] active:scale-[0.985] transition-transform"
             >
               {artMap["top-week"] && (
-                <img
-                  src={artMap["top-week"]}
+                <Artwork
+                  urls={[artMap["top-week"]]}
                   alt="Top Hits This Week"
-                  loading="lazy"
                   className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  fallback={null}
                 />
               )}
               <div className="relative z-10 px-3 py-3.5 bg-gradient-to-t from-black/90 via-black/70 to-black/35 backdrop-blur-md">
@@ -175,11 +177,11 @@ export const HomeView: React.FC = () => {
               className="group relative w-full aspect-[3/4] rounded-2xl overflow-hidden shadow-lg bg-zinc-900 text-white flex flex-col justify-end text-center hover:scale-[1.015] active:scale-[0.985] transition-transform"
             >
               {artMap["top-month"] && (
-                <img
-                  src={artMap["top-month"]}
+                <Artwork
+                  urls={[artMap["top-month"]]}
                   alt="Top Hits This Month"
-                  loading="lazy"
                   className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  fallback={null}
                 />
               )}
               <div className="relative z-10 px-3 py-3.5 bg-gradient-to-t from-black/90 via-black/70 to-black/35 backdrop-blur-md">
@@ -229,30 +231,33 @@ export const HomeView: React.FC = () => {
               <div className="relative flex-1 flex items-center justify-center px-3">
                 <div className="relative w-20 h-20 sm:w-32 sm:h-32">
                   <div className="w-full h-full rounded-full overflow-hidden bg-zinc-800 shadow-2xl ring-2 ring-white/25 flex items-center justify-center">
-                    {featuringMainArt ? (
-                      <img
-                        src={featuringMainArt}
-                        alt={featuringArtistName}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <UserRound className="w-8 h-8 sm:w-12 sm:h-12 text-white/50" />
-                    )}
+                    <Artwork
+                      urls={[featuringMainArt]}
+                      alt={featuringArtistName}
+                      className="w-full h-full object-cover"
+                      fallback={<UserRound className="w-8 h-8 sm:w-12 sm:h-12 text-white/50" />}
+                    />
                   </div>
 
-                  {related1?.proxiedArtworkUrl && (
-                    <img
-                      src={related1.proxiedArtworkUrl}
-                      alt={related1.name}
-                      className="w-7 h-7 sm:w-11 sm:h-11 rounded-full object-cover ring-2 ring-white/40 shadow-lg absolute -top-1 -left-1.5 sm:-left-2"
-                    />
+                  {(related1?.artworkUrl || related1?.proxiedArtworkUrl) && (
+                    <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-full overflow-hidden ring-2 ring-white/40 shadow-lg absolute -top-1 -left-1.5 sm:-left-2 bg-zinc-800">
+                      <Artwork
+                        urls={[related1.artworkUrl, related1.proxiedArtworkUrl]}
+                        alt={related1.name}
+                        className="w-full h-full object-cover"
+                        fallback={null}
+                      />
+                    </div>
                   )}
-                  {related2?.proxiedArtworkUrl && (
-                    <img
-                      src={related2.proxiedArtworkUrl}
-                      alt={related2.name}
-                      className="w-8 h-8 sm:w-12 sm:h-12 rounded-full object-cover ring-2 ring-white/40 shadow-lg absolute -bottom-1 -right-1.5 sm:-right-2"
-                    />
+                  {(related2?.artworkUrl || related2?.proxiedArtworkUrl) && (
+                    <div className="w-8 h-8 sm:w-12 sm:h-12 rounded-full overflow-hidden ring-2 ring-white/40 shadow-lg absolute -bottom-1 -right-1.5 sm:-right-2 bg-zinc-800">
+                      <Artwork
+                        urls={[related2.artworkUrl, related2.proxiedArtworkUrl]}
+                        alt={related2.name}
+                        className="w-full h-full object-cover"
+                        fallback={null}
+                      />
+                    </div>
                   )}
                 </div>
               </div>
@@ -318,7 +323,6 @@ export const HomeView: React.FC = () => {
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-4">
             {recs.relatedArtists.slice(0, 6).map((artist: ArtistItem) => {
-              const art = artist.proxiedArtworkUrl || artist.artworkUrl;
               return (
                 <button
                   key={`sim-${artist.id}`}
@@ -327,16 +331,12 @@ export const HomeView: React.FC = () => {
                   className="group text-center flex flex-col items-center gap-2 focus:outline-none"
                 >
                   <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden bg-zinc-200 dark:bg-[#1C1C1E] shadow-md group-hover:scale-[1.03] transition-transform flex items-center justify-center">
-                    {art ? (
-                      <img
-                        src={art}
-                        alt={artist.name}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <UserRound className="w-8 h-8 text-zinc-500" />
-                    )}
+                    <Artwork
+                      urls={[artist.artworkUrl, artist.proxiedArtworkUrl]}
+                      alt={artist.name}
+                      className="w-full h-full object-cover"
+                      fallback={<UserRound className="w-8 h-8 text-zinc-500" />}
+                    />
                   </div>
                   <p className="text-xs font-semibold truncate w-full group-hover:text-[#FA243C] dark:group-hover:text-[#FA2D48] transition-colors">
                     {artist.name}
