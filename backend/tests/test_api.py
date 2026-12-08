@@ -228,6 +228,7 @@ def test_ytdlp_cookie_b64_and_base_opts(monkeypatch: pytest.MonkeyPatch) -> None
 
     opts = build_ytdlp_base_opts()
     assert opts["skip_download"] is True
+    assert "ejs:github" in opts["remote_components"]
     assert "extractor_args" not in opts
     assert "cookiefile" in opts
     cookie_path = Path(opts["cookiefile"])

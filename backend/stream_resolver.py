@@ -67,11 +67,12 @@ def find_node_runtime() -> str | None:
 
 
 def build_ytdlp_base_opts() -> dict[str, Any]:
-    """Build baseline yt-dlp options with optional cookies and Node.js JS runtime."""
+    """Build baseline yt-dlp options with optional cookies, Node.js runtime, and EJS solver."""
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
+        "remote_components": ["ejs:github"],
     }
     if node_bin := find_node_runtime():
         opts["js_runtimes"] = {"node": {"path": node_bin}}
@@ -309,24 +310,37 @@ class StreamResolverService:
         video_url = f"https://www.youtube.com/watch?v={video_id}"
 
         # Step 2: extract direct audio format URLs for the chosen video
-        fmt_opts = {
-            **build_ytdlp_base_opts(),
-            "format": "bestaudio/best",
-        }
-        try:
-            with yt_dlp.YoutubeDL(fmt_opts) as ydl:
-                full_info = ydl.extract_info(video_url, download=False)
-        except Exception as exc:
-            err_msg = str(exc)
-            print(f"[stream_resolver] extract_info failed for {video_id}: {err_msg}", flush=True)
-            return {"found": False, "videoId": video_id, "error": err_msg}
+        base_opts = build_ytdlp_base_opts()
+        attempt_opts: list[dict[str, Any]] = [
+            {**base_opts, "format": "bestaudio/best"},
+            {
+                **base_opts,
+                "format": "bestaudio/best",
+                "extractor_args": {"youtube": {"player_client": ["tv", "tv_samsung", "web_safari"]}},
+            },
+        ]
+        full_info: dict[str, Any] | None = None
+        last_err = ""
+        for idx, fmt_opts in enumerate(attempt_opts):
+            try:
+                with yt_dlp.YoutubeDL(fmt_opts) as ydl:
+                    candidate = ydl.extract_info(video_url, download=False)
+                if candidate and extract_audio_tiers(candidate.get("formats") or []):
+                    full_info = candidate
+                    break
+                last_err = "No audio-only formats returned"
+            except Exception as exc:
+                last_err = str(exc)
+                print(f"[stream_resolver] extract_info attempt {idx + 1} failed for {video_id}: {last_err}", flush=True)
+                if "Sign in to confirm" in last_err or "cookies" in last_err.lower():
+                    break
 
         if not full_info:
-            return {"found": False, "videoId": video_id, "error": "Empty extractor response"}
+            return {"found": False, "videoId": video_id, "error": last_err or "Empty extractor response"}
 
         raw_tiers = extract_audio_tiers(full_info.get("formats") or [])
         if not raw_tiers:
-            return {"found": False}
+            return {"found": False, "videoId": video_id, "error": "No audio tiers extracted"}
 
         public_tiers: dict[str, Any] = {}
         for tier_name, tdata in raw_tiers.items():
