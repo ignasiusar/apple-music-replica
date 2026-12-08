@@ -7,6 +7,7 @@ import base64
 import binascii
 import os
 import secrets
+import shutil
 import tempfile
 import time
 from dataclasses import dataclass
@@ -53,18 +54,27 @@ def get_ytdlp_cookiefile() -> str | None:
     return None
 
 
+def find_node_runtime() -> str | None:
+    """Locate Node.js binary for yt-dlp EJS JS-challenge support."""
+    if found := shutil.which("node"):
+        return found
+    local_app = os.getenv("LOCALAPPDATA", "")
+    if local_app:
+        candidate = Path(local_app) / "Programs" / "nodejs" / "node.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def build_ytdlp_base_opts() -> dict[str, Any]:
-    """Build baseline yt-dlp options with optional cookies and cloud-resilient player clients."""
+    """Build baseline yt-dlp options with optional cookies and Node.js JS runtime."""
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["tv", "android_vr", "web"],
-            }
-        },
     }
+    if node_bin := find_node_runtime():
+        opts["js_runtimes"] = {"node": {"path": node_bin}}
     if cookie_path := get_ytdlp_cookiefile():
         opts["cookiefile"] = cookie_path
     return opts

@@ -217,7 +217,7 @@ def test_artist_profile_endpoint_handles_non_uc_fallback() -> None:
         assert "albums" in data
 
 
-def test_ytdlp_cookie_b64_and_player_client_opts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ytdlp_cookie_b64_and_base_opts(monkeypatch: pytest.MonkeyPatch) -> None:
     sample_cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tTEST\t123\n"
     encoded = base64.b64encode(sample_cookies.encode("utf-8")).decode("ascii")
     monkeypatch.setenv("YTDLP_COOKIES_B64", encoded)
@@ -226,7 +226,8 @@ def test_ytdlp_cookie_b64_and_player_client_opts(monkeypatch: pytest.MonkeyPatch
     stream_resolver._CACHED_COOKIEFILE = None
 
     opts = build_ytdlp_base_opts()
-    assert opts["extractor_args"]["youtube"]["player_client"] == ["tv", "android_vr", "web"]
+    assert opts["skip_download"] is True
+    assert "extractor_args" not in opts
     assert "cookiefile" in opts
     cookie_path = Path(opts["cookiefile"])
     assert cookie_path.is_file()
