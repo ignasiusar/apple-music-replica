@@ -12,7 +12,11 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=7860
+    PORT=8080
+
+# libstdc++6 is required by the Node.js binary copied from Stage 1
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Include Node.js runtime from Stage 1 for yt-dlp YouTube JS extraction challenges
 COPY --from=frontend-builder /usr/local/bin/node /usr/local/bin/node
@@ -23,5 +27,5 @@ RUN pip install --no-cache-dir -r ./backend/requirements.txt
 COPY backend/ ./backend/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-EXPOSE 7860
-CMD ["sh", "-c", "cd backend && uvicorn main:app --host 0.0.0.0 --port ${PORT:-7860}"]
+EXPOSE 8080
+CMD ["sh", "-c", "cd backend && uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]

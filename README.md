@@ -17,7 +17,7 @@ High-performance Apple Music replica built with **Vite + React + TypeScript + Ta
 - Backend API: `http://127.0.0.1:8000`
 
 ## Free Deployment (Docker: Hugging Face Spaces / Render / Koyeb)
-The included `Dockerfile` builds the frontend, bundles Node.js for `yt-dlp` JS challenges, and serves both static SPA assets and `/api/*` from a single FastAPI container on port `7860` (`$PORT`).
+The included `Dockerfile` builds the frontend, bundles Node.js for `yt-dlp` JS challenges, and serves both static SPA assets and `/api/*` from a single FastAPI container on port `8080` (`$PORT`). A ready-to-use `fly.toml` (`internal_port = 8080`, `1gb` RAM) is also included for Fly.io.
 
 ### Optional Cloud Cookies Secret (for datacenter IPs)
 If YouTube triggers bot verification on a cloud host, export a Netscape `cookies.txt` from a **secondary/throwaway** YouTube session, encode it to Base64, and add it as a hosting **Secret / Environment Variable**:
