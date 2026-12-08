@@ -15,5 +15,8 @@ npm-debug.log*
 # Environment & OS
 .env
 .env.*
+cookies.txt
+*.cookies
+*.cookies.txt
 .DS_Store
 Thumbs.db

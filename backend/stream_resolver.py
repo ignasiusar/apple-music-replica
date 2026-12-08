@@ -3,14 +3,71 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import os
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import yt_dlp
 
 STREAM_CACHE_TTL_SECONDS = 7200.0
+_CACHED_COOKIEFILE: str | None = None
+_COOKIEFILE_INITIALIZED = False
+
+
+def get_ytdlp_cookiefile() -> str | None:
+    """Resolve optional yt-dlp cookiefile from YTDLP_COOKIES_FILE or YTDLP_COOKIES_B64 env var."""
+    global _CACHED_COOKIEFILE, _COOKIEFILE_INITIALIZED
+    if _COOKIEFILE_INITIALIZED:
+        if _CACHED_COOKIEFILE and Path(_CACHED_COOKIEFILE).is_file():
+            return _CACHED_COOKIEFILE
+        return None
+
+    _COOKIEFILE_INITIALIZED = True
+    explicit_path = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+    if explicit_path and Path(explicit_path).is_file():
+        _CACHED_COOKIEFILE = explicit_path
+        return _CACHED_COOKIEFILE
+
+    b64_payload = os.getenv("YTDLP_COOKIES_B64", "").strip()
+    if b64_payload:
+        try:
+            decoded = base64.b64decode(b64_payload, validate=False).decode("utf-8", errors="ignore")
+            if decoded.strip():
+                dest = Path(tempfile.gettempdir()) / "appmus_yt_cookies.txt"
+                dest.write_text(decoded, encoding="utf-8")
+                try:
+                    os.chmod(dest, 0o600)
+                except OSError:
+                    pass
+                _CACHED_COOKIEFILE = str(dest)
+                return _CACHED_COOKIEFILE
+        except (binascii.Error, ValueError, OSError):
+            pass
+
+    return None
+
+
+def build_ytdlp_base_opts() -> dict[str, Any]:
+    """Build baseline yt-dlp options with optional cookies and cloud-resilient player clients."""
+    opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["tv", "android_vr", "web"],
+            }
+        },
+    }
+    if cookie_path := get_ytdlp_cookiefile():
+        opts["cookiefile"] = cookie_path
+    return opts
 
 PENALTY_KEYWORDS = (
     "music video",
@@ -213,9 +270,7 @@ class StreamResolverService:
             # Step 1: fast search for clean Topic / Official Audio candidates
             query = f"{artist} - {title} Topic"
             search_opts = {
-                "quiet": True,
-                "no_warnings": True,
-                "skip_download": True,
+                **build_ytdlp_base_opts(),
                 "extract_flat": "in_playlist",
                 "default_search": "ytsearch4",
             }
@@ -237,9 +292,7 @@ class StreamResolverService:
 
         # Step 2: extract direct audio format URLs for the chosen video
         fmt_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
+            **build_ytdlp_base_opts(),
             "format": "bestaudio/best",
         }
         with yt_dlp.YoutubeDL(fmt_opts) as ydl:

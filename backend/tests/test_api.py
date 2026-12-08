@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import stream_resolver
 from lyrics_service import clean_artist_name, clean_track_title, ytmusic_lines_to_lrc
 from main import (
     app,
@@ -27,7 +29,7 @@ from search_service import (
     normalize_ytm_song,
     upscale_yt_thumbnail,
 )
-from stream_resolver import extract_audio_tiers, pick_best_entry
+from stream_resolver import build_ytdlp_base_opts, extract_audio_tiers, pick_best_entry
 
 
 def test_upscale_artwork_replaces_square_dimensions() -> None:
@@ -213,3 +215,22 @@ def test_artist_profile_endpoint_handles_non_uc_fallback() -> None:
         assert data["name"] == "Bernadya"
         assert "tracks" in data
         assert "albums" in data
+
+
+def test_ytdlp_cookie_b64_and_player_client_opts(monkeypatch: pytest.MonkeyPatch) -> None:
+    sample_cookies = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tTEST\t123\n"
+    encoded = base64.b64encode(sample_cookies.encode("utf-8")).decode("ascii")
+    monkeypatch.setenv("YTDLP_COOKIES_B64", encoded)
+    monkeypatch.delenv("YTDLP_COOKIES_FILE", raising=False)
+    stream_resolver._COOKIEFILE_INITIALIZED = False
+    stream_resolver._CACHED_COOKIEFILE = None
+
+    opts = build_ytdlp_base_opts()
+    assert opts["extractor_args"]["youtube"]["player_client"] == ["tv", "android_vr", "web"]
+    assert "cookiefile" in opts
+    cookie_path = Path(opts["cookiefile"])
+    assert cookie_path.is_file()
+    assert "TEST\t123" in cookie_path.read_text(encoding="utf-8")
+    cookie_path.unlink(missing_ok=True)
+    stream_resolver._COOKIEFILE_INITIALIZED = False
+    stream_resolver._CACHED_COOKIEFILE = None
