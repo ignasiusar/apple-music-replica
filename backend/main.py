@@ -24,7 +24,7 @@ from search_service import (
     get_strict_artist_tracks,
     unified_search,
 )
-from stream_resolver import StreamResolverService
+from stream_resolver import StreamResolverService, get_ytdlp_cookiefile
 
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
 ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
@@ -258,8 +258,11 @@ async def serve_icon() -> Response:
 
 
 @app.get("/api/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "ytdlpCookiesConfigured": bool(get_ytdlp_cookiefile()),
+    }
 
 
 @app.get("/api/itunes/search")

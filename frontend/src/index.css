@@ -21,7 +21,9 @@
 html,
 body,
 #root {
-  height: 100%;
+  min-height: 100%;
+  overflow-x: clip;
+  touch-action: manipulation;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

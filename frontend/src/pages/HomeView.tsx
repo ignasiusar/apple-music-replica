@@ -99,10 +99,10 @@ export const HomeView: React.FC = () => {
 
               {/* Concentric Radio Circles + Play Icon */}
               <div className="relative flex-1 flex items-center justify-center">
-                <div className="w-40 h-40 sm:w-44 sm:h-44 rounded-full bg-white/15 flex items-center justify-center">
-                  <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-white/15 flex items-center justify-center">
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/25 flex items-center justify-center group-hover:scale-105 transition-transform">
-                      <Play className="w-7 h-7 fill-white text-white ml-0.5" />
+                <div className="w-24 h-24 sm:w-40 sm:h-40 rounded-full bg-white/15 flex items-center justify-center">
+                  <div className="w-16 h-16 sm:w-28 sm:h-28 rounded-full bg-white/15 flex items-center justify-center">
+                    <div className="w-10 h-10 sm:w-16 sm:h-16 rounded-full bg-white/25 flex items-center justify-center group-hover:scale-105 transition-transform">
+                      <Play className="w-4 h-4 sm:w-7 sm:h-7 fill-white text-white ml-0.5" />
                     </div>
                   </div>
                 </div>
@@ -226,8 +226,8 @@ export const HomeView: React.FC = () => {
               </div>
 
               {/* Circular Artist Collage */}
-              <div className="relative flex-1 flex items-center justify-center px-4">
-                <div className="relative w-32 h-32 sm:w-36 sm:h-36">
+              <div className="relative flex-1 flex items-center justify-center px-3">
+                <div className="relative w-20 h-20 sm:w-32 sm:h-32">
                   <div className="w-full h-full rounded-full overflow-hidden bg-zinc-800 shadow-2xl ring-2 ring-white/25 flex items-center justify-center">
                     {featuringMainArt ? (
                       <img
@@ -236,7 +236,7 @@ export const HomeView: React.FC = () => {
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <UserRound className="w-12 h-12 text-white/50" />
+                      <UserRound className="w-8 h-8 sm:w-12 sm:h-12 text-white/50" />
                     )}
                   </div>
 
@@ -244,14 +244,14 @@ export const HomeView: React.FC = () => {
                     <img
                       src={related1.proxiedArtworkUrl}
                       alt={related1.name}
-                      className="w-11 h-11 rounded-full object-cover ring-2 ring-white/40 shadow-lg absolute -top-1 -left-2"
+                      className="w-7 h-7 sm:w-11 sm:h-11 rounded-full object-cover ring-2 ring-white/40 shadow-lg absolute -top-1 -left-1.5 sm:-left-2"
                     />
                   )}
                   {related2?.proxiedArtworkUrl && (
                     <img
                       src={related2.proxiedArtworkUrl}
                       alt={related2.name}
-                      className="w-12 h-12 rounded-full object-cover ring-2 ring-white/40 shadow-lg absolute -bottom-1 -right-2"
+                      className="w-8 h-8 sm:w-12 sm:h-12 rounded-full object-cover ring-2 ring-white/40 shadow-lg absolute -bottom-1 -right-1.5 sm:-right-2"
                     />
                   )}
                 </div>

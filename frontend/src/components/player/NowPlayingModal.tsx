@@ -120,7 +120,7 @@ export const NowPlayingModal: React.FC = () => {
           animate={{ y: 0 }}
           exit={{ y: "100%" }}
           transition={{ type: "spring", stiffness: 260, damping: 32, mass: 0.9 }}
-          className="fixed inset-0 z-50 flex flex-col overflow-hidden text-white will-change-transform"
+          className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden text-white will-change-transform"
           role="dialog"
           aria-modal="true"
           aria-label="Now Playing"
@@ -132,7 +132,7 @@ export const NowPlayingModal: React.FC = () => {
           />
 
           {/* Minimal Top Handle */}
-          <div className="relative z-10 flex items-center justify-center px-5 pt-4 pb-2 shrink-0">
+          <div className="relative z-10 flex items-center justify-center px-5 pt-3 sm:pt-4 pb-1 sm:pb-2 shrink-0">
             <button
               type="button"
               onClick={() => setNowPlayingOpen(false)}
@@ -153,7 +153,7 @@ export const NowPlayingModal: React.FC = () => {
             <motion.div
               layout
               transition={LAYOUT_SPRING}
-              className={`w-full max-w-[360px] sm:max-w-[380px] flex-col items-center justify-center text-center gap-3.5 sm:gap-5 shrink-0 ${
+              className={`w-full max-w-[360px] sm:max-w-[380px] flex-col items-center justify-center text-center gap-3 sm:gap-5 shrink-0 ${
                 isLyricsOpen ? "hidden lg:flex" : "flex"
               }`}
             >
@@ -162,7 +162,7 @@ export const NowPlayingModal: React.FC = () => {
                 layout
                 animate={{ scale: isPlaying ? 1 : 0.94 }}
                 transition={LAYOUT_SPRING}
-                className="w-[210px] sm:w-[300px] aspect-square rounded-2xl overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.55)] bg-zinc-900/75 ring-1 ring-white/20 flex items-center justify-center"
+                className="w-[185px] sm:w-[300px] aspect-square rounded-2xl overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.55)] bg-zinc-900/75 ring-1 ring-white/20 flex items-center justify-center"
               >
                 {artSrc ? (
                   <img
@@ -329,7 +329,7 @@ export const NowPlayingModal: React.FC = () => {
           </div>
 
           {/* Clean Bottom Action Dock: Lyrics & Favorite */}
-          <div className="relative z-10 flex items-center justify-center gap-4 px-6 pb-6 pt-2 shrink-0">
+          <div className="relative z-10 flex items-center justify-center gap-4 px-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2 shrink-0">
             <button
               type="button"
               onClick={() => setLyricsOpen(!isLyricsOpen)}

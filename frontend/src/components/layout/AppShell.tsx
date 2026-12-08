@@ -94,7 +94,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       </aside>
 
       {/* Main Content Region */}
-      <main className="relative z-10 flex-1 md:ml-[236px] min-w-0 pb-36 md:pb-28">
+      <main className="relative z-10 flex-1 md:ml-[236px] min-w-0 w-full overflow-x-clip pb-40 md:pb-28">
         <header className="md:hidden sticky top-0 z-20 apple-glass border-b border-black/5 dark:border-white/10 px-4 py-3 flex items-center justify-between">
           <button
             type="button"

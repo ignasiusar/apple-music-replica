@@ -88,7 +88,8 @@ def test_health_and_artwork_validation_endpoints() -> None:
     with TestClient(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
-        assert health.json() == {"status": "ok"}
+        assert health.json()["status"] == "ok"
+        assert "ytdlpCookiesConfigured" in health.json()
 
         bad_art = client.get("/api/artwork", params={"url": "https://example.com/cover.jpg"})
         assert bad_art.status_code == 400

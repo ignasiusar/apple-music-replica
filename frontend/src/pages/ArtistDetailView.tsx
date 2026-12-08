@@ -221,7 +221,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
       </section>
 
       {/* Main Content Area */}
-      <div className="max-w-6xl mx-auto px-5 sm:px-10 space-y-10 pt-2">
+      <div className="max-w-6xl mx-auto px-4 sm:px-10 space-y-10 pt-2 overflow-x-hidden">
         {loading ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
             <div className="lg:col-span-4 h-44 rounded-2xl bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
@@ -236,14 +236,14 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
             {/* Latest Release + Top Songs 3-Column Grid */}
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               {latest && (
-                <div className="lg:col-span-4 space-y-3">
+                <div className="lg:col-span-4 min-w-0 space-y-3">
                   <h2 className="text-base font-bold sf-display">Latest Release</h2>
                   <button
                     type="button"
                     onClick={() => handleOpenRelease(latest)}
-                    className="flex items-center gap-4 text-left group w-full"
+                    className="flex items-center gap-4 text-left group w-full min-w-0"
                   >
-                    <div className="w-32 h-32 rounded-xl overflow-hidden bg-zinc-800 shadow-lg shrink-0">
+                    <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-xl overflow-hidden bg-zinc-800 shadow-lg shrink-0">
                       <img
                         src={latest.artworkUrlHD || latest.proxiedArtworkUrl || latest.artworkUrl}
                         alt={latest.title}
@@ -265,7 +265,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                 </div>
               )}
 
-              <div className={`${latest ? "lg:col-span-8" : "lg:col-span-12"} space-y-3`}>
+              <div className={`${latest ? "lg:col-span-8" : "lg:col-span-12"} min-w-0 space-y-3`}>
                 <button
                   type="button"
                   onClick={() => setShowAllSongs((v) => !v)}
@@ -290,7 +290,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
                           key={track.id}
                           type="button"
                           onClick={() => void playTrack(track, tracks)}
-                          className="flex items-center gap-3 py-2 px-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition text-left group"
+                          className="w-full min-w-0 flex items-center gap-3 py-2 px-2 rounded-lg hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition text-left group overflow-hidden"
                         >
                           <div className="w-11 h-11 rounded-md overflow-hidden bg-zinc-800 shrink-0 relative">
                             {art && (

@@ -285,17 +285,25 @@ class StreamResolverService:
                 "default_search": "ytsearch4",
             }
             with yt_dlp.YoutubeDL(search_opts) as ydl:
-                info = ydl.extract_info(f"ytsearch4:{query}", download=False)
+                try:
+                    info = ydl.extract_info(f"ytsearch4:{query}", download=False)
+                except Exception as exc:
+                    print(f"[stream_resolver] ytsearch4 failed: {exc}", flush=True)
+                    info = None
 
             entries = (info or {}).get("entries") or []
             best = pick_best_entry(entries, title, artist, duration)
             if not best:
                 with yt_dlp.YoutubeDL(search_opts) as ydl:
-                    info2 = ydl.extract_info(f"ytsearch3:{artist} {title} Official Audio", download=False)
+                    try:
+                        info2 = ydl.extract_info(f"ytsearch3:{artist} {title} Official Audio", download=False)
+                    except Exception as exc:
+                        print(f"[stream_resolver] ytsearch3 failed: {exc}", flush=True)
+                        info2 = None
                 best = pick_best_entry((info2 or {}).get("entries") or [], title, artist, duration)
 
             if not best or not best.get("id"):
-                return {"found": False}
+                return {"found": False, "error": "No matching YouTube audio found"}
             video_id = best["id"]
 
         video_url = f"https://www.youtube.com/watch?v={video_id}"
@@ -305,11 +313,16 @@ class StreamResolverService:
             **build_ytdlp_base_opts(),
             "format": "bestaudio/best",
         }
-        with yt_dlp.YoutubeDL(fmt_opts) as ydl:
-            full_info = ydl.extract_info(video_url, download=False)
+        try:
+            with yt_dlp.YoutubeDL(fmt_opts) as ydl:
+                full_info = ydl.extract_info(video_url, download=False)
+        except Exception as exc:
+            err_msg = str(exc)
+            print(f"[stream_resolver] extract_info failed for {video_id}: {err_msg}", flush=True)
+            return {"found": False, "videoId": video_id, "error": err_msg}
 
         if not full_info:
-            return {"found": False}
+            return {"found": False, "videoId": video_id, "error": "Empty extractor response"}
 
         raw_tiers = extract_audio_tiers(full_info.get("formats") or [])
         if not raw_tiers:
@@ -375,7 +388,10 @@ class StreamResolverService:
     @staticmethod
     def _format_response(payload: dict[str, Any], quality: str) -> dict[str, Any]:
         if not payload.get("found"):
-            return {"found": False}
+            out = {"found": False}
+            if payload.get("error"):
+                out["error"] = payload["error"]
+            return out
         tiers = payload["tiers"]
         selected = (
             tiers.get(quality)

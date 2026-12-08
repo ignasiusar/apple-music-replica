@@ -26,7 +26,7 @@ export const TrackCard: React.FC<TrackCardProps> = ({ track, queue, subtitle }) 
     <button
       type="button"
       onClick={handleClick}
-      className="group text-left w-full focus:outline-none"
+      className="group text-left w-full min-w-0 overflow-hidden focus:outline-none"
     >
       <div className="relative aspect-square rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-md ring-1 ring-black/5 dark:ring-white/10">
         {art ? (
@@ -91,7 +91,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({ track, index, queue }) => {
     <button
       type="button"
       onClick={() => (isCurrent ? void togglePlay() : void playTrack(track, queue))}
-      className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition text-left group"
+      className="w-full min-w-0 flex items-center gap-3 px-2 sm:px-3 py-2 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition text-left group overflow-hidden"
     >
       {typeof index === "number" && (
         <span className="w-5 text-xs text-zinc-400 tabular-nums text-right shrink-0">

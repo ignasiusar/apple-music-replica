@@ -365,6 +365,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       let chosenUrl = track.previewUrl ?? null;
       let chosenTierInfo: ResolvedStreamTier | null = null;
+      let resolveFailureMsg: string | null = null;
 
       try {
         const resolved = await getOrResolveStream(track, desiredTier);
@@ -404,6 +405,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               }
             });
           }
+        } else if (resolved?.error) {
+          resolveFailureMsg = resolved.error;
         }
       } catch {
         // Fall back to iTunes previewUrl cleanly if stream resolution errors
@@ -418,7 +421,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       if (!chosenUrl) {
         setIsPlaying(false);
-        setAudioError("No audio stream available for this track.");
+        setAudioError(
+          resolveFailureMsg?.toLowerCase().includes("bot") ||
+            resolveFailureMsg?.toLowerCase().includes("sign in")
+            ? "YouTube blocked server IP. Set YTDLP_COOKIES_B64 in Fly.io Secrets."
+            : "No audio stream available for this track.",
+        );
         return;
       }
 

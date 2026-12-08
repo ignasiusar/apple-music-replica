@@ -39,6 +39,7 @@ export interface ResolvedStreamTier {
 
 export interface ResolvedStreamResponse {
   found: boolean;
+  error?: string;
   videoId?: string;
   matchedTitle?: string;
   channel?: string;

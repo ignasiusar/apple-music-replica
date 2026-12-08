@@ -197,7 +197,7 @@ export const SearchView: React.FC = () => {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search"
             aria-label="Search Apple Music"
-            className="w-full pl-10 pr-10 py-2 rounded-full bg-zinc-100 dark:bg-[#1C1C1E] border border-black/10 dark:border-white/15 text-sm text-zinc-900 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-sky-500/75 focus:border-transparent transition"
+            className="w-full pl-10 pr-10 py-2 rounded-full bg-zinc-100 dark:bg-[#1C1C1E] border border-black/10 dark:border-white/15 text-base sm:text-sm text-zinc-900 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-sky-500/75 focus:border-transparent transition"
           />
           {query && (
             <button
@@ -465,7 +465,7 @@ export const SearchView: React.FC = () => {
               </div>
             )}
 
-            <div className="lg:col-span-2 space-y-1">
+            <div className="lg:col-span-2 min-w-0 space-y-1">
               <div className="flex items-center justify-between mb-2">
                 <h2 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">
                   Songs
@@ -494,7 +494,7 @@ export const SearchView: React.FC = () => {
                       onClick={() => handleOpenArtist(artist)}
                       className="group text-center flex flex-col items-center gap-2.5 focus:outline-none"
                     >
-                      <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden bg-zinc-200 dark:bg-[#1C1C1E] shadow-md flex items-center justify-center group-hover:scale-[1.03] transition-transform">
+                      <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-full overflow-hidden bg-zinc-200 dark:bg-[#1C1C1E] shadow-md flex items-center justify-center group-hover:scale-[1.03] transition-transform">
                         {art ? (
                           <img
                             src={art}
