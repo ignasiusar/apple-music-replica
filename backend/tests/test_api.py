@@ -1,0 +1,215 @@
+"""Automated unit and API tests for the FastAPI metadata/artwork/lyrics proxy."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from lyrics_service import clean_artist_name, clean_track_title, ytmusic_lines_to_lrc
+from main import (
+    app,
+    is_allowed_artwork_url,
+    is_allowed_preview_url,
+    normalize_itunes_item,
+    pick_best_lyric_match,
+    upscale_artwork,
+)
+from search_service import (
+    artist_matches,
+    is_noisy_track,
+    normalize_ytm_artist,
+    normalize_ytm_song,
+    upscale_yt_thumbnail,
+)
+from stream_resolver import extract_audio_tiers, pick_best_entry
+
+
+def test_upscale_artwork_replaces_square_dimensions() -> None:
+    src = "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/aa/bb/cc/source/100x100bb.jpg"
+    assert upscale_artwork(src, 600).endswith("/600x600bb.jpg")
+    assert upscale_artwork(src, 3000).endswith("/3000x3000bb.jpg")
+
+
+def test_is_allowed_artwork_url_blocks_ssrf() -> None:
+    assert is_allowed_artwork_url("https://is1-ssl.mzstatic.com/image/thumb/a.jpg")
+    assert is_allowed_artwork_url("https://mzstatic.com/image/a.jpg")
+    assert not is_allowed_artwork_url("http://is1-ssl.mzstatic.com/image/a.jpg")
+    assert not is_allowed_artwork_url("https://169.254.169.254/latest/meta-data")
+    assert not is_allowed_artwork_url("https://evil.com/mzstatic.com.jpg")
+
+
+def test_normalize_itunes_song_produces_proxied_and_hires_urls() -> None:
+    raw = {
+        "wrapperType": "track",
+        "kind": "song",
+        "trackId": 12345,
+        "trackName": "Blinding Lights",
+        "artistName": "The Weeknd",
+        "artistId": 479756766,
+        "collectionName": "After Hours",
+        "collectionId": 1499378108,
+        "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/source/100x100bb.jpg",
+        "previewUrl": "https://audio-ssl.itunes.apple.com/preview.m4a",
+        "trackTimeMillis": 200040,
+        "primaryGenreName": "R&B/Soul",
+        "trackExplicitness": "notExplicit",
+    }
+    item = normalize_itunes_item(raw)
+    assert item["id"] == "12345"
+    assert item["artworkUrl"].endswith("600x600bb.jpg")
+    assert item["artworkUrlHiRes"].endswith("3000x3000bb.jpg")
+    assert item["proxiedArtworkUrl"].startswith("/api/artwork?url=")
+    assert item["durationMs"] == 200040
+
+
+def test_pick_best_lyric_match_prefers_synced_and_closest_duration() -> None:
+    candidates = [
+        {"id": 1, "plainLyrics": "Only plain", "duration": 200},
+        {"id": 2, "syncedLyrics": "[00:10.00] Synced far", "duration": 250},
+        {"id": 3, "syncedLyrics": "[00:10.00] Synced close", "duration": 201},
+    ]
+    best = pick_best_lyric_match(candidates, 200.0)
+    assert best is not None
+    assert best["id"] == 3
+
+
+def test_health_and_artwork_validation_endpoints() -> None:
+    assert is_allowed_preview_url("https://audio-ssl.itunes.apple.com/itunes-assets/test.m4a")
+    assert not is_allowed_preview_url("https://evil.com/test.m4a")
+
+    with TestClient(app) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+
+        bad_art = client.get("/api/artwork", params={"url": "https://example.com/cover.jpg"})
+        assert bad_art.status_code == 400
+
+        bad_preview = client.get("/api/preview", params={"url": "https://example.com/audio.m4a"})
+        assert bad_preview.status_code == 400
+
+
+def test_itunes_search_endpoint_with_mocked_upstream() -> None:
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.raise_for_status = MagicMock()
+    mock_resp.json.return_value = {
+        "resultCount": 1,
+        "results": [
+            {
+                "wrapperType": "track",
+                "kind": "song",
+                "trackId": 999,
+                "trackName": "Starboy",
+                "artistName": "The Weeknd",
+                "collectionName": "Starboy",
+                "artworkUrl100": "https://is2-ssl.mzstatic.com/image/thumb/100x100bb.jpg",
+                "trackTimeMillis": 230000,
+            }
+        ],
+    }
+
+    with TestClient(app) as client:
+        app.state.http.get = AsyncMock(return_value=mock_resp)
+        res = client.get("/api/itunes/search", params={"term": "Starboy"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["resultCount"] == 1
+        assert data["results"][0]["title"] == "Starboy"
+
+
+def test_stream_resolver_prefers_topic_and_extracts_3_adaptive_tiers() -> None:
+    entries = [
+        {"id": "mv1", "title": "Blinding Lights (Official Music Video)", "channel": "TheWeekndVEVO", "duration": 265},
+        {"id": "tp1", "title": "Blinding Lights", "channel": "The Weeknd - Topic", "duration": 200},
+    ]
+    best = pick_best_entry(entries, "Blinding Lights", "The Weeknd", 200.0)
+    assert best is not None
+    assert best["id"] == "tp1"
+
+    formats = [
+        {"format_id": "18", "ext": "mp4", "acodec": "mp4a", "vcodec": "avc1", "abr": 96, "url": "https://v.example/18"},
+        {"format_id": "249", "ext": "webm", "acodec": "opus", "vcodec": "none", "abr": 52, "url": "https://a.example/249"},
+        {"format_id": "140", "ext": "m4a", "acodec": "mp4a.40.2", "vcodec": "none", "abr": 128, "url": "https://a.example/140"},
+        {"format_id": "251", "ext": "webm", "acodec": "opus", "vcodec": "none", "abr": 160, "url": "https://a.example/251"},
+    ]
+    tiers = extract_audio_tiers(formats)
+    assert tiers["high"]["itag"] == "251"
+    assert tiers["medium"]["itag"] == "140"
+    assert tiers["saver"]["itag"] == "249"
+
+
+def test_stream_audio_rejects_invalid_token() -> None:
+    with TestClient(app) as client:
+        res = client.get("/api/stream/audio", params={"token": "invalid_token_123"})
+        assert res.status_code == 404
+
+
+def test_lyrics_title_cleanup_and_ytmusic_lrc_conversion() -> None:
+    assert clean_track_title("Blinding Lights (feat. ROSALÍA) [Deluxe]") == "Blinding Lights"
+    assert clean_track_title("Starboy - Radio Edit") == "Starboy"
+    assert clean_artist_name("The Weeknd & Ariana Grande") == "The Weeknd"
+
+    lrc = ytmusic_lines_to_lrc(
+        [
+            {"text": "I've been tryna call", "start_time": 13500},
+            {"text": "I've been on my own for long enough", "start_time": 16250},
+        ]
+    )
+    assert "[00:13.50] I've been tryna call" in lrc
+    assert "[00:16.25] I've been on my own for long enough" in lrc
+
+
+def test_search_service_normalizers_and_artwork_allowlist() -> None:
+    assert is_allowed_artwork_url("https://lh3.googleusercontent.com/abc=w600-h600-l90-rj")
+    assert is_allowed_artwork_url("https://yt3.googleusercontent.com/xyz=w544-h544-l90-rj")
+    assert upscale_yt_thumbnail("https://lh3.googleusercontent.com/abc=w120-h120-p-l90-rj", 600).endswith(
+        "=w600-h600-l90-rj"
+    )
+
+    song = normalize_ytm_song(
+        {
+            "videoId": "J7p4bzqLvCw",
+            "title": "Blinding Lights",
+            "artists": [{"name": "The Weeknd", "id": "UClYV6"}],
+            "album": {"name": "After Hours", "id": "MPREb_123"},
+            "duration_seconds": 200,
+            "thumbnails": [{"url": "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", "width": 120}],
+        }
+    )
+    assert song is not None
+    assert song["videoId"] == "J7p4bzqLvCw"
+    assert song["durationMs"] == 200000
+
+    artist = normalize_ytm_artist(
+        {
+            "artist": "The Weeknd",
+            "browseId": "UClYV6hHlupm_S_ObS1W-DYw",
+            "thumbnails": [{"url": "https://lh3.googleusercontent.com/art=w120-h120-p-l90-rj", "width": 120}],
+        }
+    )
+    assert artist is not None
+    assert artist["name"] == "The Weeknd"
+    assert artist["proxiedArtworkUrl"].startswith("/api/artwork?url=")
+
+    assert artist_matches("Bernadya", "Bernadya")
+    assert artist_matches("The Weeknd & Ariana Grande", "The Weeknd")
+    assert not artist_matches("Random Cover Band", "Bernadya")
+    assert is_noisy_track("Blinding Lights (Karaoke Version)", "ProSound", "Blinding Lights")
+    assert not is_noisy_track("Blinding Lights", "The Weeknd", "Blinding Lights")
+
+
+def test_artist_profile_endpoint_handles_non_uc_fallback() -> None:
+    with TestClient(app) as client:
+        res = client.get("/api/artist/profile", params={"artist_id": "UCUn9Xjvg8fwqpa58-_XO6zw", "artist_name": "Bernadya"})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["name"] == "Bernadya"
+        assert "tracks" in data
+        assert "albums" in data

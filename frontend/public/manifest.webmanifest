@@ -1,0 +1,17 @@
+{
+  "name": "Apple Music Replica",
+  "short_name": "Music",
+  "description": "High-performance Apple Music replica with Lava Lamp shaders and time-synced lyrics",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#FA2D48",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
