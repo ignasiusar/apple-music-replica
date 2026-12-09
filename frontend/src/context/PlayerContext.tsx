@@ -138,6 +138,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const repeatRef = useRef<"off" | "all" | "one">(repeatMode);
   const dspRef = useRef<DspSettings>(dspSettings);
   const playSessionRef = useRef<number>(0);
+  const streamResolveControllerRef = useRef<AbortController | null>(null);
   const resolvedMapRef = useRef<Map<string, { res: ResolvedStreamResponse; resolvedAt: number }>>(
     new Map(),
   );
@@ -297,6 +298,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       track: Track,
       targetTier: StreamTierName,
       forceRefresh = false,
+      signal?: AbortSignal,
     ): Promise<ResolvedStreamResponse | null> => {
       if (track.isLocal) return null;
       if (!forceRefresh) {
@@ -310,7 +312,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           return existing.res;
         }
       }
-      const res = await resolveFullStream(track, targetTier);
+      const res = await resolveFullStream(track, targetTier, signal);
       if (res.found) {
         resolvedMapRef.current.set(track.id, { res, resolvedAt: Date.now() });
       }
@@ -379,6 +381,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       startAt = 0,
     ) => {
       const sessionId = ++playSessionRef.current;
+      streamResolveControllerRef.current?.abort();
+      const resolveController = new AbortController();
+      streamResolveControllerRef.current = resolveController;
       resumeStartAtRef.current = 0;
       setAudioError(null);
       setAutoDowngraded(false);
@@ -440,7 +445,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const hadCachedEntry = resolvedMapRef.current.has(track.id);
 
       try {
-        const resolved = await getOrResolveStream(track, desiredTier);
+        const resolved = await getOrResolveStream(track, desiredTier, false, resolveController.signal);
         if (playSessionRef.current !== sessionId) return;
 
         const tierObj = pickTierFromResolved(resolved, desiredTier);
@@ -519,7 +524,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (hadCachedEntry && !track.isLocal && playSessionRef.current === sessionId) {
           resolvedMapRef.current.delete(track.id);
           try {
-            const refreshed = await getOrResolveStream(track, desiredTier, true);
+            const refreshed = await getOrResolveStream(track, desiredTier, true, resolveController.signal);
             const retryTier = pickTierFromResolved(refreshed, desiredTier);
             if (playSessionRef.current === sessionId && retryTier?.streamUrl) {
               setActiveStreamInfo(retryTier);
