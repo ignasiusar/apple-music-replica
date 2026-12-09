@@ -635,7 +635,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       const upcoming = idx >= 0 ? q[(idx + 1) % q.length] : null;
       if (!upcoming) return;
 
-      // Safety backup prefetch at 35% progress if early neighbor preload hadn't buffered standby deck yet
+      // Safety backup prefetch at 75% progress if the delayed preload did not complete
       if (
         time / dur >= 0.75 &&
         !upcoming.isLocal &&
