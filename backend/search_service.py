@@ -26,27 +26,48 @@ _SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="appmus-
 
 
 class ItunesRateLimiter:
-    """Global token-bucket + 403 cooldown shared across all iTunes API callers."""
+    """Shared async token bucket with a global 403/429 cooldown."""
 
-    def __init__(self, per_min: int = 15, cooldown_seconds: float = 60.0) -> None:
-        self._interval = 60.0 / max(1, per_min)
+    def __init__(
+        self,
+        per_min: int = 15,
+        cooldown_seconds: float = 60.0,
+        capacity: int | None = None,
+    ) -> None:
+        rate = max(1, per_min)
+        self._rate_per_second = rate / 60.0
+        self._capacity = float(max(1, capacity if capacity is not None else rate))
+        self._tokens = self._capacity
+        self._updated_at = time.monotonic()
         self._cooldown_seconds = cooldown_seconds
-        self._next_at = 0.0
         self._cooldown_until = 0.0
         self._lock = asyncio.Lock()
 
     async def acquire(self, max_wait: float = 1.8) -> bool:
-        async with self._lock:
-            now = time.monotonic()
-            if now < self._cooldown_until:
-                return False
-            wait = max(0.0, self._next_at - now)
-            if wait > max_wait:
-                return False
-            self._next_at = max(now, self._next_at) + self._interval
-        if wait > 0:
+        deadline = time.monotonic() + max(0.0, max_wait)
+        while True:
+            async with self._lock:
+                now = time.monotonic()
+                if now < self._cooldown_until:
+                    return False
+
+                elapsed = max(0.0, now - self._updated_at)
+                self._tokens = min(
+                    self._capacity,
+                    self._tokens + elapsed * self._rate_per_second,
+                )
+                self._updated_at = now
+
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return True
+
+                wait = (1.0 - self._tokens) / self._rate_per_second
+                remaining = deadline - now
+                if wait > remaining:
+                    return False
+
             await asyncio.sleep(wait)
-        return True
 
     def hit_rate_limit(self) -> None:
         self._cooldown_until = time.monotonic() + self._cooldown_seconds
