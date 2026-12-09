@@ -334,3 +334,28 @@ def test_itunes_rate_limiter_handles_403_cooldown(tmp_path: Path, monkeypatch: p
         assert mock_http.get.await_count == 1
 
     asyncio.run(run_check())
+
+
+def test_itunes_token_bucket_limits_bursts() -> None:
+    import asyncio
+
+    limiter = ItunesRateLimiter(per_min=60, capacity=1)
+
+    async def run_check() -> None:
+        assert await limiter.acquire(max_wait=0)
+        # Capacity is one, so a second immediate request cannot consume a token.
+        assert not await limiter.acquire(max_wait=0)
+
+    asyncio.run(run_check())
+
+
+def test_itunes_token_bucket_cooldown_blocks_requests() -> None:
+    import asyncio
+
+    limiter = ItunesRateLimiter(per_min=60, cooldown_seconds=30.0)
+    limiter.hit_rate_limit()
+
+    async def run_check() -> None:
+        assert not await limiter.acquire(max_wait=0.1)
+
+    asyncio.run(run_check())
