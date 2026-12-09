@@ -104,6 +104,7 @@ export async function fetchArtistProfile(
 export async function resolveFullStream(
   track: Track,
   quality: StreamTierName = "high",
+  signal?: AbortSignal,
 ): Promise<ResolvedStreamResponse> {
   const params = new URLSearchParams({
     title: track.title,
@@ -116,7 +117,7 @@ export async function resolveFullStream(
   if (track.videoId) {
     params.set("video_id", track.videoId);
   }
-  const res = await fetch(`/api/stream/resolve?${params.toString()}`);
+  const res = await fetch(`/api/stream/resolve?${params.toString()}`, { signal });
   if (!res.ok) {
     return { found: false };
   }
