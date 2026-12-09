@@ -139,6 +139,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const dspRef = useRef<DspSettings>(dspSettings);
   const playSessionRef = useRef<number>(0);
   const streamResolveControllerRef = useRef<AbortController | null>(null);
+  const prefetchTimerRef = useRef<number | null>(null);
   const resolvedMapRef = useRef<Map<string, { res: ResolvedStreamResponse; resolvedAt: number }>>(
     new Map(),
   );
@@ -337,38 +338,38 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const preloadNeighborTracks = useCallback(
-    (activeTrack: Track, list: Track[], desiredTier: StreamTierName, warmQueueHead = false) => {
-      if (list.length <= 1) return;
+    (activeTrack: Track, list: Track[], desiredTier: StreamTierName) => {
+      if (list.length <= 1 || dspRef.current.qualityMode === "saver") return;
       const idx = list.findIndex((t) => t.id === activeTrack.id);
       const nextItem = idx >= 0 ? list[(idx + 1) % list.length] : null;
-      const prevItem = idx > 0 ? list[idx - 1] : null;
-      const targets: Track[] = [];
-      if (nextItem && !nextItem.isLocal && nextItem.id !== activeTrack.id) targets.push(nextItem);
-      if (prevItem && !prevItem.isLocal && prevItem.id !== activeTrack.id && prevItem.id !== nextItem?.id) {
-        targets.push(prevItem);
-      }
-      if (warmQueueHead) {
-        for (const candidate of list.slice(0, 3)) {
-          if (
-            !candidate.isLocal &&
-            candidate.id !== activeTrack.id &&
-            !targets.some((t) => t.id === candidate.id)
-          ) {
-            targets.push(candidate);
-          }
-        }
-      }
+      if (!nextItem || nextItem.isLocal || nextItem.id === activeTrack.id) return;
 
-      const allowBytePreload = dspRef.current.qualityMode !== "saver";
-      targets.forEach((neighbor) => {
-        void getOrResolveStream(neighbor, desiredTier).then((res) => {
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current);
+      }
+      const sessionId = playSessionRef.current;
+      prefetchTimerRef.current = window.setTimeout(() => {
+        prefetchTimerRef.current = null;
+        if (
+          playSessionRef.current !== sessionId ||
+          currentTrackRef.current?.id !== activeTrack.id
+        ) return;
+
+        void getOrResolveStream(nextItem, desiredTier).then((res) => {
+          if (
+            playSessionRef.current !== sessionId ||
+            currentTrackRef.current?.id !== activeTrack.id ||
+            dspRef.current.qualityMode === "saver"
+          ) return;
           const tierObj = pickTierFromResolved(res, desiredTier);
-          if (allowBytePreload && tierObj?.streamUrl && nextItem && neighbor.id === nextItem.id) {
+          if (tierObj?.streamUrl) {
             prefetchedTrackIdRef.current = nextItem.id;
             audioEngine.preload(tierObj.streamUrl);
           }
+        }).catch(() => {
+          // Prefetch is best-effort; playback resolves the track on demand.
         });
-      });
+      }, 10_000);
     },
     [getOrResolveStream],
   );
@@ -382,6 +383,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     ) => {
       const sessionId = ++playSessionRef.current;
       streamResolveControllerRef.current?.abort();
+      if (prefetchTimerRef.current !== null) {
+        window.clearTimeout(prefetchTimerRef.current);
+        prefetchTimerRef.current = null;
+      }
       const resolveController = new AbortController();
       streamResolveControllerRef.current = resolveController;
       resumeStartAtRef.current = 0;
@@ -517,7 +522,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         if (playSessionRef.current === sessionId) {
           setIsPlaying(true);
           const effectiveQueue = newQueue && newQueue.length > 0 ? newQueue : queueRef.current;
-          preloadNeighborTracks(track, effectiveQueue, desiredTier, Boolean(newQueue && newQueue.length > 0));
+          preloadNeighborTracks(track, effectiveQueue, desiredTier);
         }
       } catch {
         // Retry once with a fresh stream token if cached entry may have expired (404/502)
@@ -535,7 +540,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (playSessionRef.current === sessionId) {
                 setIsPlaying(true);
                 const effectiveQueue = newQueue && newQueue.length > 0 ? newQueue : queueRef.current;
-                preloadNeighborTracks(track, effectiveQueue, desiredTier, false);
+                preloadNeighborTracks(track, effectiveQueue, desiredTier);
               }
               return;
             }
@@ -632,7 +637,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       // Safety backup prefetch at 35% progress if early neighbor preload hadn't buffered standby deck yet
       if (
-        time / dur >= 0.35 &&
+        time / dur >= 0.75 &&
         !upcoming.isLocal &&
         prefetchedTrackIdRef.current !== upcoming.id
       ) {
@@ -640,7 +645,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const tier = resolveTargetQualityTier(dspRef.current.qualityMode);
         void getOrResolveStream(upcoming, tier).then((res) => {
           const tObj = pickTierFromResolved(res, tier);
-          if (dspRef.current.qualityMode !== "saver" && tObj?.streamUrl) {
+          if (
+            currentTrackRef.current?.id === cur.id &&
+            dspRef.current.qualityMode !== "saver" &&
+            tObj?.streamUrl
+          ) {
             audioEngine.preload(tObj.streamUrl);
           }
         });
