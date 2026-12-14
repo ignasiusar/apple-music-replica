@@ -214,9 +214,19 @@ export const LavaLampBackground: React.FC<LavaLampBackgroundProps> = React.memo(
             const uPointerStrength = gl.getUniformLocation(program, "u_pointerStrength");
             const uColors = gl.getUniformLocation(program, "u_colors");
 
-            const renderWebGL = (now: number) => {
-              const dt = Math.min(0.05, (now - lastTimestamp) / 1000);
-              lastTimestamp = now;
+              const renderWebGL = (now: number) => {
+                if (typeof document !== "undefined" && document.hidden) {
+                  lastTimestamp = now;
+                  rafId = requestAnimationFrame(renderWebGL);
+                  return;
+                }
+                // P2-6: Cap Lava Lamp at ~30fps to save mobile GPU/battery
+                if (now - lastTimestamp < 32) {
+                  rafId = requestAnimationFrame(renderWebGL);
+                  return;
+                }
+                const dt = Math.min(0.06, (now - lastTimestamp) / 1000);
+                lastTimestamp = now;
 
               const elapsed = (now - transitionStartRef.current) / 1200;
               const t = Math.min(1, Math.max(0, elapsed));
@@ -267,7 +277,16 @@ export const LavaLampBackground: React.FC<LavaLampBackgroundProps> = React.memo(
       if (!ctx) return;
 
       const render2D = (now: number) => {
-        const dt = Math.min(0.05, (now - lastTimestamp) / 1000);
+        if (typeof document !== "undefined" && document.hidden) {
+          lastTimestamp = now;
+          rafId = requestAnimationFrame(render2D);
+          return;
+        }
+        if (now - lastTimestamp < 32) {
+          rafId = requestAnimationFrame(render2D);
+          return;
+        }
+        const dt = Math.min(0.06, (now - lastTimestamp) / 1000);
         lastTimestamp = now;
         const elapsed = Math.min(1, (now - transitionStartRef.current) / 1200);
         const activePal = lerpPalette(fromPaletteRef.current, targetPaletteRef.current, elapsed);
@@ -319,8 +338,8 @@ export const LavaLampBackground: React.FC<LavaLampBackgroundProps> = React.memo(
       >
         <canvas
           ref={canvasRef}
-          width={256}
-          height={256}
+          width={128}
+          height={128}
           className="w-full h-full object-cover"
           aria-hidden="true"
         />

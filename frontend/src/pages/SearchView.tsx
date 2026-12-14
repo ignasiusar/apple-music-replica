@@ -4,12 +4,13 @@ import { usePlayer } from "../context/PlayerContext";
 import { CURATED_MOODS, fetchCategoryArtworks, searchUnified } from "../services/api";
 import type { Album, ArtistItem, Track, UnifiedSearchResponse } from "../types/music";
 import { Artwork } from "../components/common/Artwork";
+import { SkeletonTrackRow } from "../components/common/Skeleton";
 import { TrackCard, TrackRow } from "../components/common/TrackCard";
 
 const RECENT_SEARCH_KEY = "appmus_recent_searches_v2";
 
 type RecentEntry =
-  | { key: string; kind: "query"; term: string; artworkUrl?: string }
+  | { key: string; kind: "query"; term: string; artworkUrl?: string; proxiedArtworkUrl?: string }
   | { key: string; kind: "artist"; artist: ArtistItem }
   | { key: string; kind: "song"; track: Track };
 
@@ -75,17 +76,6 @@ export const SearchView: React.FC = () => {
         const res = await searchUnified(trimmed, controller.signal);
         if (controller.signal.aborted) return;
         setData(res);
-        const latestArt =
-          res.artists[0]?.artworkUrl ||
-          res.artists[0]?.proxiedArtworkUrl ||
-          res.songs[0]?.artworkUrl ||
-          res.songs[0]?.proxiedArtworkUrl;
-        pushRecentEntry({
-          key: `query:${trimmed.toLowerCase()}`,
-          kind: "query",
-          term: trimmed,
-          artworkUrl: latestArt,
-        });
       } catch (err) {
         if (!controller.signal.aborted && (err as Error).name !== "AbortError") {
           setData({ topResult: null, artists: [], albums: [], songs: [] });
@@ -194,8 +184,22 @@ export const SearchView: React.FC = () => {
             inputMode="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && query.trim().length >= 2) {
+                const trimmed = query.trim();
+                const directArt = data?.artists[0]?.artworkUrl || data?.songs[0]?.artworkUrl;
+                const proxiedArt = data?.artists[0]?.proxiedArtworkUrl || data?.songs[0]?.proxiedArtworkUrl;
+                pushRecentEntry({
+                  key: `query:${trimmed.toLowerCase()}`,
+                  kind: "query",
+                  term: trimmed,
+                  artworkUrl: directArt,
+                  proxiedArtworkUrl: proxiedArt,
+                });
+              }
+            }}
             placeholder="Search"
-            aria-label="Search Apple Music"
+            aria-label="Search"
             className="w-full pl-10 pr-10 py-2 rounded-full bg-zinc-100 dark:bg-[#1C1C1E] border border-black/10 dark:border-white/15 text-base sm:text-sm text-zinc-900 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-sky-500/75 focus:border-transparent transition"
           />
           {query && (
@@ -388,9 +392,9 @@ export const SearchView: React.FC = () => {
           </section>
         </div>
       ) : loading ? (
-        <div className="space-y-3">
+        <div className="space-y-2">
           {Array.from({ length: 7 }).map((_, i) => (
-            <div key={i} className="h-14 rounded-xl bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
+            <SkeletonTrackRow key={i} />
           ))}
         </div>
       ) : !hasResults ? (

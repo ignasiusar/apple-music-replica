@@ -204,13 +204,46 @@ export function extractVibrantPaletteFromPixels(
   return selected.slice(0, 5).map(rgbToHex) as PaletteColors;
 }
 
+const PALETTE_CACHE_KEY = "appmus_palette_cache_v1";
+
+function loadCachedPalette(url: string): PaletteColors | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(PALETTE_CACHE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, PaletteColors>;
+    const hit = map[url];
+    return Array.isArray(hit) && hit.length === 5 ? (hit as PaletteColors) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedPalette(url: string, pal: PaletteColors): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(PALETTE_CACHE_KEY);
+    const map: Record<string, PaletteColors> = raw ? JSON.parse(raw) : {};
+    const keys = Object.keys(map);
+    if (keys.length > 150) {
+      delete map[keys[0]];
+    }
+    map[url] = pal;
+    window.localStorage.setItem(PALETTE_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 /**
- * Load an image URL into a 48x48 offscreen canvas and extract 5 dominant album colors.
+ * Load an image URL into a 48x48 offscreen canvas and extract 5 dominant album colors (cached in localStorage).
  */
 export async function extractPaletteFromImage(imageUrl: string): Promise<PaletteColors> {
   if (!imageUrl || typeof document === "undefined") {
     return DEFAULT_PALETTE;
   }
+  const cached = loadCachedPalette(imageUrl);
+  if (cached) return cached;
 
   return new Promise((resolve) => {
     const img = new Image();
@@ -228,7 +261,9 @@ export async function extractPaletteFromImage(imageUrl: string): Promise<Palette
         }
         ctx.drawImage(img, 0, 0, size, size);
         const { data } = ctx.getImageData(0, 0, size, size);
-        resolve(extractVibrantPaletteFromPixels(data));
+        const pal = extractVibrantPaletteFromPixels(data);
+        saveCachedPalette(imageUrl, pal);
+        resolve(pal);
       } catch {
         resolve(DEFAULT_PALETTE);
       }

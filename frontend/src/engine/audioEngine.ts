@@ -4,8 +4,12 @@ import type { AudioMetrics, DspSettings } from "../types/music";
 type TimeListener = (currentTime: number, duration: number) => void;
 type EndListener = () => void;
 type StallListener = () => void;
+type BufferingListener = (buffering: boolean) => void;
 
 const STALL_TIMEOUT_MS = 2600;
+// Tiny 0.1s silent WAV data URI for unlocking iOS Safari audio decks on first user touch (P1-3)
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 /**
  * Phase 3 Audiophile Web Audio DSP Engine:
@@ -42,6 +46,8 @@ class AudioEngine {
   private timeListeners = new Set<TimeListener>();
   private endListeners = new Set<EndListener>();
   private stallListeners = new Set<StallListener>();
+  private bufferingListeners = new Set<BufferingListener>();
+  private decksUnlocked = false;
 
   private dspState: DspSettings = {
     preset: "Flat",
@@ -72,28 +78,34 @@ class AudioEngine {
       if (this.activeDeckKey !== key) return;
       this.clearStallTimer();
       this.isPlayingState = true;
+      this.bufferingListeners.forEach((cb) => cb(false));
     });
     el.addEventListener("canplay", () => {
       if (this.activeDeckKey !== key) return;
       this.clearStallTimer();
+      this.bufferingListeners.forEach((cb) => cb(false));
     });
     el.addEventListener("waiting", () => {
       if (this.activeDeckKey !== key || !this.isPlayingState) return;
+      this.bufferingListeners.forEach((cb) => cb(true));
       this.armStallTimer();
     });
     el.addEventListener("stalled", () => {
       if (this.activeDeckKey !== key || !this.isPlayingState) return;
+      this.bufferingListeners.forEach((cb) => cb(true));
       this.armStallTimer();
     });
     el.addEventListener("ended", () => {
       if (this.activeDeckKey !== key) return;
       this.clearStallTimer();
       this.isPlayingState = false;
+      this.bufferingListeners.forEach((cb) => cb(false));
       this.endListeners.forEach((cb) => cb());
     });
     el.addEventListener("pause", () => {
       if (this.activeDeckKey !== key) return;
       this.clearStallTimer();
+      this.bufferingListeners.forEach((cb) => cb(false));
     });
 
     return el;
@@ -257,6 +269,42 @@ class AudioEngine {
       this.spatialDryGain.gain.setTargetAtTime(settings.spatialEnabled ? 0.85 : 1, now, 0.05);
       this.spatialWetGain.gain.setTargetAtTime(settings.spatialEnabled ? 0.34 : 0, now, 0.05);
     }
+  }
+
+  /**
+   * Synchronously unlock both decks + WebAudio on first user gesture so iOS allows standby swaps (P1-3).
+   */
+  unlockDecks(): void {
+    if (this.decksUnlocked) return;
+    this.decksUnlocked = true;
+    const { active, standby } = this.ensureDecks();
+    this.ensureWebAudioGraph();
+    if (this.ctx?.state === "suspended") {
+      void this.ctx.resume().catch(() => {});
+    }
+    [active, standby].forEach((deck) => {
+      if (deck.src) return;
+      try {
+        const prevMuted = deck.muted;
+        deck.muted = true;
+        deck.src = SILENT_WAV_DATA_URI;
+        const p = deck.play();
+        if (p && typeof p.then === "function") {
+          void p
+            .then(() => {
+              deck.pause();
+              deck.muted = prevMuted;
+            })
+            .catch(() => {
+              deck.muted = prevMuted;
+            });
+        } else {
+          deck.muted = prevMuted;
+        }
+      } catch {
+        // Ignore browser gesture unlock errors
+      }
+    });
   }
 
   private abs(url: string): string {
@@ -461,6 +509,11 @@ class AudioEngine {
   onStall(listener: StallListener): () => void {
     this.stallListeners.add(listener);
     return () => this.stallListeners.delete(listener);
+  }
+
+  onBuffering(listener: BufferingListener): () => void {
+    this.bufferingListeners.add(listener);
+    return () => this.bufferingListeners.delete(listener);
   }
 
   getFrequencyMetrics(): AudioMetrics {

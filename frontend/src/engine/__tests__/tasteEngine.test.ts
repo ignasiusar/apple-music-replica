@@ -34,6 +34,25 @@ const TRACK_B: Track = {
 
 describe("tasteEngine", () => {
   beforeEach(() => {
+    if (!window.localStorage) {
+      const store = new Map<string, string>();
+      const mockStorage: Storage = {
+        get length() {
+          return store.size;
+        },
+        clear: () => store.clear(),
+        getItem: (k: string) => store.get(k) ?? null,
+        key: (i: number) => Array.from(store.keys())[i] ?? null,
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        setItem: (k: string, v: string) => {
+          store.set(k, String(v));
+        },
+      };
+      Object.defineProperty(window, "localStorage", { value: mockStorage, configurable: true });
+      Object.defineProperty(globalThis, "localStorage", { value: mockStorage, configurable: true });
+    }
     window.localStorage.clear();
   });
 

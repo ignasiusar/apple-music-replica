@@ -105,3 +105,60 @@ body,
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: rgb(0 0 0 / 0.06);
+  border-radius: 0.75rem;
+}
+
+.dark .skeleton {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.14), transparent);
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after {
+    animation: none;
+  }
+}
+
+/* Fase D: 10-foot Web TV mode styling (no expensive blur, crisp spatial D-pad focus rings) */
+.tv body,
+body.tv {
+  background: #1c1c1e !important;
+  color: #ffffff !important;
+}
+
+.tv .apple-glass,
+.tv .apple-glass-card,
+.tv .apple-glass-dark {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(44, 44, 46, 0.96) !important;
+}
+
+.tv [data-focusable]:focus-visible,
+.tv [data-focusable]:focus {
+  outline: 4px solid #ffffff;
+  outline-offset: 3px;
+  transform: scale(1.06);
+  transition: transform 120ms ease-out;
+  z-index: 20;
+  position: relative;
+}

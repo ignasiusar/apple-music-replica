@@ -2,6 +2,9 @@ import type {
   Album,
   ArtistProfile,
   LyricsResponse,
+  PairedDevice,
+  PlayRecord,
+  RadioResponse,
   RecommendationsResponse,
   ResolvedStreamResponse,
   StreamTierName,
@@ -14,19 +17,145 @@ export async function fetchRecommendations(
   artistId?: string | null,
   genres: string[] = [],
   signal?: AbortSignal,
+  excludeIds: string[] = [],
 ): Promise<RecommendationsResponse> {
   const params = new URLSearchParams();
   if (artists.length > 0) params.set("artists", artists.join(","));
   if (artistId) params.set("artist_id", artistId);
   if (genres.length > 0) params.set("genres", genres.join(","));
+  if (excludeIds.length > 0) params.set("exclude", excludeIds.slice(0, 80).join(","));
   try {
-    const res = await fetch(`/api/recommendations?${params.toString()}`, { signal });
+    const res = await fetch(`/api/v1/recommendations?${params.toString()}`, { signal });
     if (!res.ok) return { relatedArtists: [], tracks: [] };
     return (await res.json()) as RecommendationsResponse;
   } catch (err) {
     if ((err as Error).name === "AbortError") throw err;
     return { relatedArtists: [], tracks: [] };
   }
+}
+
+export async function fetchTrackRadio(
+  videoId: string,
+  recentArtists: string[],
+  genreFamily?: string | null,
+  excludeIds: string[] = [],
+  signal?: AbortSignal,
+): Promise<RadioResponse> {
+  const params = new URLSearchParams({ video_id: videoId, limit: "18" });
+  if (recentArtists.length > 0) params.set("recent_artists", recentArtists.slice(0, 8).join(","));
+  if (genreFamily) params.set("genre_family", genreFamily);
+  if (excludeIds.length > 0) params.set("exclude", excludeIds.slice(0, 60).join(","));
+  try {
+    const res = await fetch(`/api/v1/radio?${params.toString()}`, { signal });
+    if (!res.ok) return { tracks: [] };
+    return (await res.json()) as RadioResponse;
+  } catch {
+    return { tracks: [] };
+  }
+}
+
+export async function syncHistoryBatch(records: PlayRecord[]): Promise<void> {
+  if (records.length === 0) return;
+  try {
+    const payload = records.map((r) => ({
+      id: r.id,
+      trackId: r.trackId,
+      videoId: r.track.videoId ?? null,
+      title: r.track.title,
+      artist: r.track.artist,
+      album: r.track.album,
+      genre: r.track.genreFamily ?? r.track.genre ?? null,
+      artworkUrl: r.track.artworkUrl ?? "",
+      proxiedArtworkUrl: r.track.proxiedArtworkUrl ?? "",
+      durationMs: r.durationMs,
+      startedAt: r.startedAt,
+      listenedMs: r.listenedMs,
+      completed: r.completed,
+      skippedEarly: r.skippedEarly,
+      source: r.source,
+      device: r.device ?? "web",
+    }));
+    await fetch("/api/v1/history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Offline fallback stays safely in IndexedDB
+  }
+}
+
+export async function fetchRemoteHistory(limit = 100): Promise<PlayRecord[]> {
+  try {
+    const res = await fetch(`/api/v1/history?limit=${limit}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: Array<Record<string, unknown>> };
+    return (data.items ?? []).map((item) => ({
+      id: String(item.id),
+      trackId: String(item.trackId),
+      startedAt: Number(item.startedAt),
+      listenedMs: Number(item.listenedMs ?? 0),
+      durationMs: Number(item.durationMs ?? 200000),
+      completed: Boolean(item.completed),
+      skippedEarly: Boolean(item.skippedEarly),
+      source: (item.source as PlayRecord["source"]) ?? "queue",
+      device: String(item.device ?? "web"),
+      track: {
+        id: String(item.trackId),
+        videoId: (item.videoId as string | null) ?? null,
+        title: String(item.title ?? "Untitled"),
+        artist: String(item.artist ?? "Unknown Artist"),
+        album: String(item.album ?? "Single"),
+        artworkUrl: String(item.artworkUrl ?? ""),
+        artworkUrlHiRes: String(item.artworkUrl ?? ""),
+        proxiedArtworkUrl: String(item.proxiedArtworkUrl ?? ""),
+        durationMs: Number(item.durationMs ?? 200000),
+        genre: (item.genre as string | null) ?? null,
+      },
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteRemoteHistory(id?: string): Promise<void> {
+  try {
+    const qs = id ? `?id=${encodeURIComponent(id)}` : "";
+    await fetch(`/api/v1/history${qs}`, { method: "DELETE" });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function approvePairCode(
+  userCode: string,
+  deviceName?: string,
+): Promise<{ approved: boolean; deviceId: string; name: string }> {
+  const res = await fetch("/api/v1/pair/approve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ userCode, deviceName: deviceName || null }),
+  });
+  if (!res.ok) {
+    throw new Error("Kode pairing tidak valid atau sudah kedaluwarsa.");
+  }
+  return (await res.json()) as { approved: boolean; deviceId: string; name: string };
+}
+
+export async function fetchPairedDevices(): Promise<PairedDevice[]> {
+  try {
+    const res = await fetch("/api/v1/devices");
+    if (!res.ok) return [];
+    const data = (await res.json()) as { devices?: PairedDevice[] };
+    return data.devices ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function revokePairedDevice(deviceId: string): Promise<boolean> {
+  const res = await fetch(`/api/v1/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+  return res.ok;
 }
 
 export async function fetchCategoryArtworks(signal?: AbortSignal): Promise<Record<string, string>> {
@@ -104,6 +233,7 @@ export async function fetchArtistProfile(
 export async function resolveFullStream(
   track: Track,
   quality: StreamTierName = "high",
+  options?: { signal?: AbortSignal; fresh?: boolean; prefetch?: boolean },
 ): Promise<ResolvedStreamResponse> {
   const params = new URLSearchParams({
     title: track.title,
@@ -116,7 +246,15 @@ export async function resolveFullStream(
   if (track.videoId) {
     params.set("video_id", track.videoId);
   }
-  const res = await fetch(`/api/stream/resolve?${params.toString()}`);
+  if (options?.fresh) {
+    params.set("fresh", "1");
+  }
+  if (options?.prefetch) {
+    params.set("prefetch", "1");
+  }
+  const res = await fetch(`/api/v1/stream/resolve?${params.toString()}`, {
+    signal: options?.signal,
+  });
   if (!res.ok) {
     return { found: false };
   }
@@ -215,7 +353,7 @@ export const CURATED_MOODS = [
 export const RADIO_STATIONS = [
   {
     id: "am1",
-    name: "Apple Music 1",
+    name: "Appmus 1",
     subtitle: "The New Music Daily Show",
     tagline: "LIVE · Global Pop & Culture",
     query: "Sabrina Carpenter Charli xcx",
@@ -223,7 +361,7 @@ export const RADIO_STATIONS = [
   },
   {
     id: "amhits",
-    name: "Apple Music Hits",
+    name: "Appmus Hits",
     subtitle: "80s, 90s & 2000s Anthems",
     tagline: "LIVE · Timeless Favorites",
     query: "Michael Jackson Fleetwood Mac",
@@ -231,7 +369,7 @@ export const RADIO_STATIONS = [
   },
   {
     id: "amchill",
-    name: "Apple Music Chill",
+    name: "Appmus Chill",
     subtitle: "Ambient, Lo-Fi & Downtempo",
     tagline: "LIVE · Unwind & Breathe",
     query: "Bonobo Tycho",
@@ -239,7 +377,7 @@ export const RADIO_STATIONS = [
   },
   {
     id: "amclub",
-    name: "Apple Music Club",
+    name: "Appmus Club",
     subtitle: "Continuous DJ Mixes",
     tagline: "LIVE · 128 BPM Energy",
     query: "Kaytranada Disclosure",

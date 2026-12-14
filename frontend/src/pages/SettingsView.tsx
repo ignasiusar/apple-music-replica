@@ -1,9 +1,11 @@
 import React, { useState } from "react";
-import { Moon, RotateCcw, Sliders, Sparkles, Sun, Trash2, Waves, Wifi } from "lucide-react";
+import { Flame, Infinity as InfinityIcon, Monitor, Moon, RotateCcw, Sliders, Sparkles, Sun, Trash2, Tv, Waves, Wifi } from "lucide-react";
 import { usePlayer } from "../context/PlayerContext";
+import { PageHeader } from "../components/common/PageHeader";
 import { EQ_LABELS, EQ_PRESETS, EQ_PRESET_LIST } from "../engine/dspPresets";
 import { getTopArtists } from "../engine/tasteEngine";
 import type { EqPresetName, StreamQualityMode } from "../types/music";
+import type { UiModePreference } from "../utils/device";
 
 const QUALITY_OPTIONS: Array<{ id: StreamQualityMode; label: string; desc: string }> = [
   { id: "auto", label: "Auto", desc: "Adapts on weak signal" },
@@ -16,11 +18,18 @@ export const SettingsView: React.FC = () => {
   const {
     theme,
     toggleTheme,
+    uiMode,
+    setUiMode,
+    autoplayEnabled,
+    setAutoplayEnabled,
+    lavaLampEnabled,
+    setLavaLampEnabled,
     dspSettings,
     updateDspSettings,
     activeStreamInfo,
     tasteProfile,
     resetTasteProfile,
+    recommendationMetrics,
   } = usePlayer();
   const [historyCleared, setHistoryCleared] = useState(false);
   const topArtists = getTopArtists(tasteProfile, 5);
@@ -56,33 +65,117 @@ export const SettingsView: React.FC = () => {
 
   return (
     <div className="max-w-3xl space-y-8 pb-6">
-      <div>
-        <h1 className="text-3xl sm:text-4xl font-bold sf-display">Settings</h1>
-        <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-          Audio quality, equalizer, playback, and appearance preferences.
-        </p>
-      </div>
+      <PageHeader
+        title="Settings"
+        subtitle="Audio quality, equalizer, playback, TV mode, and appearance preferences."
+      />
 
-      {/* Appearance */}
-      <section className="rounded-2xl bg-zinc-100/90 dark:bg-[#1C1C1E] border border-black/5 dark:border-white/[0.08] p-5 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-zinc-200 dark:bg-white/10 flex items-center justify-center">
-            {theme === "dark" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+      {/* Appearance & Display Mode */}
+      <section className="rounded-2xl bg-zinc-100/90 dark:bg-[#1C1C1E] border border-black/5 dark:border-white/[0.08] divide-y divide-black/5 dark:divide-white/[0.08]">
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-zinc-200 dark:bg-white/10 flex items-center justify-center">
+              {theme === "dark" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </div>
+            <div>
+              <p className="text-sm font-semibold">Appearance</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Currently using {theme === "dark" ? "Dark" : "Light"} Mode
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="text-sm font-semibold">Appearance</p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Currently using {theme === "dark" ? "Dark" : "Light"} Mode
-            </p>
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={toggleTheme}
+            className="px-4 py-1.5 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-black text-xs font-semibold hover:opacity-90 transition"
+          >
+            Switch to {theme === "dark" ? "Light" : "Dark"}
+          </button>
+        </div>
+
+        <div className="p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-zinc-200 dark:bg-white/10 flex items-center justify-center">
+              {uiMode === "tv" ? <Tv className="w-4 h-4" /> : <Monitor className="w-4 h-4" />}
+            </div>
+            <div>
+              <p className="text-sm font-semibold">Display Mode (Web TV / Mobile)</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Choose Auto detection, Mobile/Desktop, or 10-foot TV D-pad UI.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {(["auto", "mobile", "tv"] as UiModePreference[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-focusable="true"
+                onClick={() => setUiMode(mode)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold capitalize transition ${
+                  uiMode === mode
+                    ? "bg-[#FA243C] dark:bg-[#FA2D48] text-white"
+                    : "bg-black/5 dark:bg-white/10 text-zinc-700 dark:text-zinc-300"
+                }`}
+              >
+                {mode}
+              </button>
+            ))}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className="px-4 py-1.5 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-black text-xs font-semibold hover:opacity-90 transition"
-        >
-          Switch to {theme === "dark" ? "Light" : "Dark"}
-        </button>
+
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-zinc-200 dark:bg-white/10 flex items-center justify-center">
+              <InfinityIcon className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold">Autoplay Similar Tracks</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Automatically queue matching songs when your queue runs low.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => setAutoplayEnabled(!autoplayEnabled)}
+            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition ${
+              autoplayEnabled
+                ? "bg-[#FA243C] dark:bg-[#FA2D48] text-white"
+                : "bg-black/5 dark:bg-white/10 text-zinc-600 dark:text-zinc-300"
+            }`}
+          >
+            {autoplayEnabled ? "On" : "Off"}
+          </button>
+        </div>
+
+        <div className="p-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-zinc-200 dark:bg-white/10 flex items-center justify-center">
+              <Flame className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold">Now Playing Lava Lamp</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Animated WebGL background (disable on low-power devices).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-focusable="true"
+            onClick={() => setLavaLampEnabled(!lavaLampEnabled)}
+            className={`px-4 py-1.5 rounded-full text-xs font-semibold transition ${
+              lavaLampEnabled
+                ? "bg-[#FA243C] dark:bg-[#FA2D48] text-white"
+                : "bg-black/5 dark:bg-white/10 text-zinc-600 dark:text-zinc-300"
+            }`}
+          >
+            {lavaLampEnabled ? "On" : "Off"}
+          </button>
+        </div>
       </section>
 
       {/* Streaming Quality & Auto-Fallback */}
@@ -299,23 +392,47 @@ export const SettingsView: React.FC = () => {
           </button>
         </div>
 
-        <div className="p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <p className="text-sm font-semibold">Taste &amp; Recommendation Algorithm</p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {topArtists.length > 0
-                ? `Top artists: ${topArtists.map((a) => a.name).join(", ")}`
-                : "Play or favorite tracks to personalize Home recommendations."}
-            </p>
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">Taste &amp; Recommendation Algorithm</p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                {topArtists.length > 0
+                  ? `Top artists: ${topArtists.map((a) => a.name).join(", ")}`
+                  : "Play or favorite tracks to personalize Home recommendations."}
+              </p>
+            </div>
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={resetTasteProfile}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-black/5 dark:bg-white/10 text-xs font-semibold hover:opacity-80 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Taste</span>
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={resetTasteProfile}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-black/5 dark:bg-white/10 text-xs font-semibold hover:opacity-80 transition"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Taste</span>
-          </button>
+
+          {recommendationMetrics.autoplayCount > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+              <div className="rounded-xl bg-black/5 dark:bg-white/[0.04] p-2.5">
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Genre Continuity</p>
+                <p className="text-sm font-bold tabular-nums">{recommendationMetrics.genreContinuityPct.toFixed(0)}%</p>
+              </div>
+              <div className="rounded-xl bg-black/5 dark:bg-white/[0.04] p-2.5">
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Early Skip Rate</p>
+                <p className="text-sm font-bold tabular-nums">{recommendationMetrics.earlySkipRatePct.toFixed(0)}%</p>
+              </div>
+              <div className="rounded-xl bg-black/5 dark:bg-white/[0.04] p-2.5">
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Repeat Rate</p>
+                <p className="text-sm font-bold tabular-nums">{recommendationMetrics.repeatRatePct.toFixed(0)}%</p>
+              </div>
+              <div className="rounded-xl bg-black/5 dark:bg-white/[0.04] p-2.5">
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Avg Autoplay Streak</p>
+                <p className="text-sm font-bold tabular-nums">{recommendationMetrics.avgAutoplayStreak.toFixed(1)}</p>
+              </div>
+            </div>
+          )}
         </div>
       </section>
     </div>

@@ -16,9 +16,11 @@ import os
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 
@@ -28,9 +30,20 @@ from lyrics_service import get_ytmusic
 logger = logging.getLogger("appmus.stream")
 
 STREAM_CACHE_TTL_SECONDS = 7200.0
+EXTRACT_EXPIRY_SAFETY_MARGIN = 600.0
 _CACHED_COOKIEFILE: str | None = None
 _COOKIEFILE_INITIALIZED = False
 _YTDLP_EXECUTOR = ThreadPoolExecutor(max_workers=3, thread_name_prefix="appmus-ytdlp")
+_PREFETCH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="appmus-prefetch")
+
+
+def url_expiry(url: str) -> float | None:
+    """Extract googlevideo ?expire= Unix timestamp when present (P1-8)."""
+    try:
+        exp = parse_qs(urlparse(url).query).get("expire", [None])[0]
+        return float(exp) if exp else None
+    except (ValueError, TypeError):
+        return None
 
 
 def sign_stream_token(
@@ -217,14 +230,16 @@ def pick_best_entry(
     track_title: str,
     artist_name: str,
     target_duration: float | None,
+    min_score: float = 0.0,
 ) -> dict[str, Any] | None:
     valid = [e for e in entries if e and e.get("id")]
     if not valid:
         return None
-    return max(
-        valid,
-        key=lambda e: score_candidate(e, track_title, artist_name, target_duration),
-    )
+    scored = [(score_candidate(e, track_title, artist_name, target_duration), e) for e in valid]
+    best_score, best_entry = max(scored, key=lambda pair: pair[0])
+    if best_score < min_score:
+        return None
+    return best_entry
 
 
 def _format_to_mime(fmt: dict[str, Any]) -> str:
@@ -302,7 +317,8 @@ class StreamResolverService:
     def __init__(self) -> None:
         self._track_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._token_store: dict[str, tuple[float, str, str]] = {}
-        self._inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
+        self._inflight: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._inflight_waiters: dict[str, int] = {}
 
     def get_token_target(self, token: str) -> tuple[str, str] | None:
         if verified := verify_stream_token(token):
@@ -316,12 +332,12 @@ class StreamResolverService:
             return None
         return (url, mime_type)
 
-    def _register_token(self, url: str, mime_type: str) -> str:
-        return sign_stream_token(url, mime_type, STREAM_CACHE_TTL_SECONDS)
+    def _register_token(self, url: str, mime_type: str, ttl_seconds: float = STREAM_CACHE_TTL_SECONDS) -> str:
+        return sign_stream_token(url, mime_type, ttl_seconds)
 
     @staticmethod
     def _ytmusic_match(title: str, artist: str, duration: float | None) -> dict[str, Any] | None:
-        """Fast structured song search via ytmusicapi (Topic/Official Audio directly)."""
+        """Fast structured song search via ytmusicapi without inflating fake Topic channels."""
         try:
             yt = get_ytmusic()
             results = yt.search(f"{artist} {title}", filter="songs", limit=5) or []
@@ -342,11 +358,29 @@ class StreamResolverService:
                 {
                     "id": vid,
                     "title": item.get("title") or "",
-                    "channel": f"{artist_names} - Topic" if artist_names else "Topic",
+                    "channel": artist_names or "",
                     "duration": item.get("duration_seconds"),
                 }
             )
-        return pick_best_entry(adapted, title, artist, duration)
+        return pick_best_entry(adapted, title, artist, duration, min_score=5.0)
+
+    def _build_public_tiers(
+        self,
+        raw_tiers: dict[str, dict[str, Any]],
+        ttl_seconds: float = STREAM_CACHE_TTL_SECONDS,
+    ) -> dict[str, Any]:
+        public_tiers: dict[str, Any] = {}
+        for tier_name, tdata in raw_tiers.items():
+            tok = self._register_token(tdata["url"], tdata["mimeType"], ttl_seconds=ttl_seconds)
+            public_tiers[tier_name] = {
+                "tier": tier_name,
+                "itag": tdata["itag"],
+                "codec": tdata["codec"],
+                "abrKbps": tdata["abrKbps"],
+                "mimeType": tdata["mimeType"],
+                "streamUrl": f"/api/stream/audio?token={tok}",
+            }
+        return public_tiers
 
     def _resolve_sync(
         self,
@@ -354,7 +388,12 @@ class StreamResolverService:
         artist: str,
         duration: float | None,
         video_id_hint: str | None = None,
+        fresh: bool = False,
+        cancel_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
+        if cancel_check and cancel_check():
+            return {"found": False, "error": "Cancelled before extraction", "_timing": {"searchMs": 0.0, "extractMs": 0.0, "attempts": 0, "vidCache": "skip"}}
+
         store = get_cache_store()
         norm_key = normalize_track_cache_key(artist, title, duration)
         video_id = video_id_hint
@@ -363,7 +402,7 @@ class StreamResolverService:
 
         t_search_start = time.perf_counter()
         if not video_id:
-            if cached_vid := store.get_video_id(norm_key):
+            if cached_vid := store.get_video_id(norm_key, requested_duration_sec=duration):
                 video_id = cached_vid["videoId"]
                 vid_cache_status = "hit"
                 best = {
@@ -372,10 +411,8 @@ class StreamResolverService:
                     "duration": cached_vid.get("duration") or duration,
                 }
             else:
-                # Step 1a: structured Topic match via ytmusicapi (much faster than yt-dlp scraping)
                 best = self._ytmusic_match(title, artist, duration)
                 if not best or not best.get("id"):
-                    # Step 1b: fallback to ytsearch4 only if ytmusicapi returned no match
                     search_opts = {
                         **build_ytdlp_base_opts(),
                         "extract_flat": "in_playlist",
@@ -387,7 +424,7 @@ class StreamResolverService:
                         except Exception as exc:
                             logger.warning("ytsearch4 failed: %s", exc)
                             info = None
-                    best = pick_best_entry((info or {}).get("entries") or [], title, artist, duration)
+                    best = pick_best_entry((info or {}).get("entries") or [], title, artist, duration, min_score=0.0)
 
                 if not best or not best.get("id"):
                     return {
@@ -403,9 +440,34 @@ class StreamResolverService:
                 video_id = best["id"]
 
         search_ms = round((time.perf_counter() - t_search_start) * 1000, 1)
-        video_url = f"https://www.youtube.com/watch?v={video_id}"
 
-        # Step 2: extract direct audio format URLs for the chosen video
+        # P1-8: return SQLite extract cache per videoId before running yt-dlp if still well before URL expiry
+        if not fresh and video_id:
+            if cached_extract := store.get_extract_cache(video_id):
+                raw_tiers = cached_extract.get("rawTiers") or {}
+                if raw_tiers:
+                    exp_ts = float(cached_extract.get("expiresAt") or (time.time() + STREAM_CACHE_TTL_SECONDS))
+                    rem_ttl = max(60.0, min(STREAM_CACHE_TTL_SECONDS, exp_ts - time.time()))
+                    return {
+                        "found": True,
+                        "videoId": video_id,
+                        "matchedTitle": cached_extract.get("matchedTitle") or title,
+                        "channel": cached_extract.get("channel"),
+                        "duration": cached_extract.get("duration") or duration,
+                        "tiers": self._build_public_tiers(raw_tiers, ttl_seconds=rem_ttl),
+                        "_timing": {
+                            "searchMs": search_ms,
+                            "extractMs": 0.0,
+                            "attempts": 0,
+                            "vidCache": vid_cache_status,
+                            "extractCache": "hit",
+                        },
+                    }
+
+        if cancel_check and cancel_check():
+            return {"found": False, "error": "Cancelled before yt-dlp extract", "_timing": {"searchMs": search_ms, "extractMs": 0.0, "attempts": 0, "vidCache": vid_cache_status}}
+
+        video_url = f"https://www.youtube.com/watch?v={video_id}"
         t_extract_start = time.perf_counter()
         base_opts = build_ytdlp_base_opts()
         attempt_opts: list[dict[str, Any]] = [
@@ -420,6 +482,9 @@ class StreamResolverService:
         last_err = ""
         attempts = 0
         for idx, fmt_opts in enumerate(attempt_opts):
+            if cancel_check and cancel_check():
+                last_err = "Cancelled"
+                break
             attempts = idx + 1
             try:
                 with yt_dlp.YoutubeDL(fmt_opts) as ydl:
@@ -431,7 +496,12 @@ class StreamResolverService:
             except Exception as exc:
                 last_err = str(exc)
                 logger.warning("extract_info attempt %d failed for %s: %s", attempts, video_id, last_err)
-                if "Sign in to confirm" in last_err or "cookies" in last_err.lower():
+                # P2-1: Purge stale vid_map entry when video became unavailable/private
+                err_l = last_err.lower()
+                if "video unavailable" in err_l or "private video" in err_l or "removed" in err_l:
+                    store.delete_video_id(norm_key=norm_key, video_id=video_id)
+                    break
+                if "sign in to confirm" in err_l or "cookies" in err_l:
                     break
 
         extract_ms = round((time.perf_counter() - t_extract_start) * 1000, 1)
@@ -440,6 +510,7 @@ class StreamResolverService:
             "extractMs": extract_ms,
             "attempts": attempts,
             "vidCache": vid_cache_status,
+            "extractCache": "miss",
         }
 
         if not full_info:
@@ -454,25 +525,33 @@ class StreamResolverService:
         resolved_channel = full_info.get("channel") or full_info.get("uploader")
         store.put_video_id(norm_key, video_id, resolved_dur, resolved_title, resolved_channel)
 
-        public_tiers: dict[str, Any] = {}
-        for tier_name, tdata in raw_tiers.items():
-            tok = self._register_token(tdata["url"], tdata["mimeType"])
-            public_tiers[tier_name] = {
-                "tier": tier_name,
-                "itag": tdata["itag"],
-                "codec": tdata["codec"],
-                "abrKbps": tdata["abrKbps"],
-                "mimeType": tdata["mimeType"],
-                "streamUrl": f"/api/stream/audio?token={tok}",
-            }
+        exp_candidates = [url_expiry(t["url"]) for t in raw_tiers.values()]
+        valid_exps = [e for e in exp_candidates if e and e > time.time() + EXTRACT_EXPIRY_SAFETY_MARGIN]
+        extract_expires_at = (
+            min(valid_exps) - EXTRACT_EXPIRY_SAFETY_MARGIN
+            if valid_exps
+            else time.time() + STREAM_CACHE_TTL_SECONDS
+        )
+        store.put_extract_cache(
+            video_id,
+            {
+                "matchedTitle": resolved_title,
+                "channel": resolved_channel,
+                "duration": resolved_dur,
+                "rawTiers": raw_tiers,
+                "expiresAt": extract_expires_at,
+            },
+            expires_at=extract_expires_at,
+        )
 
+        rem_ttl = max(60.0, min(STREAM_CACHE_TTL_SECONDS, extract_expires_at - time.time()))
         return {
             "found": True,
             "videoId": video_id,
             "matchedTitle": resolved_title,
             "channel": resolved_channel,
             "duration": resolved_dur,
-            "tiers": public_tiers,
+            "tiers": self._build_public_tiers(raw_tiers, ttl_seconds=rem_ttl),
             "_timing": timing,
         }
 
@@ -483,31 +562,49 @@ class StreamResolverService:
         duration: float | None,
         quality: str = "high",
         video_id: str | None = None,
+        fresh: bool = False,
+        prefetch: bool = False,
     ) -> dict[str, Any]:
         key = (
             f"vid::{video_id}"
             if video_id
             else normalize_track_cache_key(artist, title, duration)
         )
-        cached = self._track_cache.get(key)
-        if cached is not None:
-            expires_at, payload = cached
-            if time.monotonic() <= expires_at:
-                return self._format_response(payload, quality, cache_hit=True)
-            self._track_cache.pop(key, None)
+        if not fresh:
+            cached = self._track_cache.get(key)
+            if cached is not None:
+                expires_at, payload = cached
+                if time.monotonic() <= expires_at:
+                    return self._format_response(payload, quality, cache_hit=True)
+                self._track_cache.pop(key, None)
 
         task = self._inflight.get(key)
+        self._inflight_waiters[key] = self._inflight_waiters.get(key, 0) + 1
         if task is None:
             loop = asyncio.get_running_loop()
-            task = asyncio.ensure_future(
-                loop.run_in_executor(_YTDLP_EXECUTOR, self._resolve_sync, title, artist, duration, video_id)
+            executor = _PREFETCH_EXECUTOR if prefetch else _YTDLP_EXECUTOR
+            cancel_check = lambda k=key: self._inflight_waiters.get(k, 0) <= 0
+            task = loop.run_in_executor(
+                executor,
+                self._resolve_sync,
+                title,
+                artist,
+                duration,
+                video_id,
+                fresh,
+                cancel_check,
             )
             self._inflight[key] = task
 
         try:
-            payload = await task
+            payload = await asyncio.shield(task)
         finally:
-            self._inflight.pop(key, None)
+            remaining = self._inflight_waiters.get(key, 1) - 1
+            if remaining <= 0:
+                self._inflight_waiters.pop(key, None)
+                self._inflight.pop(key, None)
+            else:
+                self._inflight_waiters[key] = remaining
 
         if payload.get("found"):
             self._track_cache[key] = (time.monotonic() + STREAM_CACHE_TTL_SECONDS, payload)

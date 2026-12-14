@@ -1,7 +1,7 @@
 {
-  "name": "Apple Music Replica",
-  "short_name": "Music",
-  "description": "High-performance Apple Music replica with Lava Lamp shaders and time-synced lyrics",
+  "name": "Appmus",
+  "short_name": "Appmus",
+  "description": "High-performance music streaming web app with synced lyrics and TV mode",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#000000",

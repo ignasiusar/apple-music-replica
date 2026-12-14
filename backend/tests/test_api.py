@@ -14,11 +14,16 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import cache_store
+import main as app_main
+import search_service
 import stream_resolver
 from cache_store import PersistentCacheStore, normalize_track_cache_key
 from lyrics_service import clean_artist_name, clean_track_title, ytmusic_lines_to_lrc
 from main import (
+    _egress_state,
     app,
+    egress_allowed,
     is_allowed_artwork_url,
     is_allowed_preview_url,
     normalize_itunes_item,
@@ -28,7 +33,9 @@ from main import (
 from search_service import (
     ItunesRateLimiter,
     artist_matches,
+    family_of,
     fetch_itunes_json,
+    get_track_radio,
     is_noisy_track,
     normalize_ytm_artist,
     normalize_ytm_song,
@@ -39,6 +46,7 @@ from stream_resolver import (
     extract_audio_tiers,
     pick_best_entry,
     sign_stream_token,
+    url_expiry,
     verify_stream_token,
 )
 
@@ -99,8 +107,11 @@ def test_health_and_artwork_validation_endpoints() -> None:
     with TestClient(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
-        assert health.json()["status"] == "ok"
-        assert "ytdlpCookiesConfigured" in health.json()
+        assert health.json() == {"status": "ok"}
+
+        v1_health = client.get("/api/v1/health")
+        assert v1_health.status_code == 200
+        assert v1_health.json() == {"status": "ok"}
 
         bad_art = client.get("/api/artwork", params={"url": "https://example.com/cover.jpg"})
         assert bad_art.status_code == 400
@@ -219,14 +230,60 @@ def test_search_service_normalizers_and_artwork_allowlist() -> None:
     assert not is_noisy_track("Blinding Lights", "The Weeknd", "Blinding Lights")
 
 
-def test_artist_profile_endpoint_handles_non_uc_fallback() -> None:
+def test_artist_profile_endpoint_handles_non_uc_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    isolated_store = PersistentCacheStore(tmp_path / "artist_prof.db")
+    monkeypatch.setattr(cache_store, "_STORE_INSTANCE", isolated_store)
+
+    class FakeYTM:
+        def search(self, query: str, filter: str | None = None, limit: int = 5):
+            return [
+                {
+                    "artist": "Bernadya",
+                    "browseId": "UCFakeBernadya123",
+                    "thumbnails": [{"url": "https://lh3.googleusercontent.com/avatar=w200-h200-l90-rj", "width": 200}],
+                }
+            ]
+
+        def get_artist(self, channel_id: str):
+            return {
+                "name": "Bernadya",
+                "description": "Singer-songwriter",
+                "thumbnails": [{"url": "https://lh3.googleusercontent.com/banner=w1000-h500-l90-rj", "width": 1000}],
+                "albums": {"results": []},
+                "singles": {"results": []},
+                "songs": {
+                    "results": [
+                        {
+                            "videoId": "vidB1",
+                            "title": "Satu Bulan",
+                            "artists": [{"name": "Bernadya", "id": "UCFakeBernadya123"}],
+                            "duration_seconds": 195,
+                            "thumbnails": [{"url": "https://lh3.googleusercontent.com/s1=w120-h120-l90-rj", "width": 120}],
+                        }
+                    ]
+                },
+            }
+
+    monkeypatch.setattr(search_service, "get_ytmusic", lambda: FakeYTM())
+    mock_it_resp = MagicMock()
+    mock_it_resp.status_code = 200
+    mock_it_resp.json.return_value = {"results": []}
+
     with TestClient(app) as client:
-        res = client.get("/api/artist/profile", params={"artist_id": "UCUn9Xjvg8fwqpa58-_XO6zw", "artist_name": "Bernadya"})
+        app.state.http.get = AsyncMock(return_value=mock_it_resp)
+        res = client.get(
+            "/api/artist/profile",
+            params={"artist_id": "non-uc-123", "artist_name": "Bernadya"},
+        )
         assert res.status_code == 200
         data = res.json()
         assert data["name"] == "Bernadya"
-        assert "tracks" in data
-        assert "albums" in data
+        assert data["id"] == "UCFakeBernadya123"
+        assert len(data["tracks"]) == 1
+        assert data["tracks"][0]["title"] == "Satu Bulan"
 
 
 def test_ytdlp_cookie_b64_and_base_opts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -254,15 +311,27 @@ def test_ytdlp_cookie_b64_and_base_opts(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_persistent_cache_store_and_normalized_keys(tmp_path: Path) -> None:
-    k1 = normalize_track_cache_key("The Weeknd & Ariana Grande", "Save Your Tears (feat. Ariana Grande) [Remastered]", 191.2)
-    k2 = normalize_track_cache_key("The Weeknd", "Save Your Tears", 190.4)
+    # P2-2: duration is excluded from string key and validated within +-5s at lookup time
+    k1 = normalize_track_cache_key("The Weeknd & Ariana Grande", "Save Your Tears (feat. Ariana Grande) [Remastered]", 182.4)
+    k2 = normalize_track_cache_key("The Weeknd", "Save Your Tears", 183.1)
     assert k1 == k2
 
     store = PersistentCacheStore(tmp_path / "test_cache.db")
-    store.put_video_id(k1, "vid123", 191.0, "Save Your Tears", "The Weeknd - Topic")
-    hit = store.get_video_id(k1)
+    store.put_video_id(k1, "vid123", 182.8, "Save Your Tears", "The Weeknd")
+    hit = store.get_video_id(k1, requested_duration_sec=185.0)
     assert hit is not None
     assert hit["videoId"] == "vid123"
+    # Outside 5s tolerance should miss
+    assert store.get_video_id(k1, requested_duration_sec=210.0) is None
+
+    # P1-8: extract_cache + url_expiry
+    exp = url_expiry("https://rr1.googlevideo.com/videoplayback?expire=1999999999&itag=251")
+    assert exp == 1999999999.0
+    store.put_extract_cache("vid123", {"rawTiers": {"high": {"url": "https://x"}}, "matchedTitle": "Save Your Tears"}, time.time() + 120)
+    assert store.get_extract_cache("vid123") is not None
+    store.delete_video_id(norm_key=k1, video_id="vid123")
+    assert store.get_video_id(k1) is None
+    assert store.get_extract_cache("vid123") is None
 
     store.set_kv("sample", {"ok": True}, ttl_seconds=60.0)
     assert store.get_kv("sample") == {"ok": True}
@@ -334,3 +403,124 @@ def test_itunes_rate_limiter_handles_403_cooldown(tmp_path: Path, monkeypatch: p
         assert mock_http.get.await_count == 1
 
     asyncio.run(run_check())
+
+
+def test_itunes_rate_limiter_burst_allows_concurrent_calls() -> None:
+    import asyncio
+
+    rl = ItunesRateLimiter(per_min=15, burst=4, cooldown_seconds=60.0)
+
+    async def _run() -> list[bool]:
+        return list(await asyncio.gather(rl.acquire(), rl.acquire()))
+
+    results = asyncio.run(_run())
+    assert results == [True, True]
+
+
+def test_history_sync_and_device_pairing_bearer_auth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    isolated_store = PersistentCacheStore(tmp_path / "auth_history.db")
+    monkeypatch.setattr(cache_store, "_STORE_INSTANCE", isolated_store)
+    monkeypatch.setenv("APP_PASSWORD", "super-secret-pass")
+
+    with TestClient(app) as client:
+        # Unauthenticated private route rejected
+        assert client.get("/api/history").status_code == 401
+        # Public /api/health & pairing start remain accessible
+        assert client.get("/api/health").status_code == 200
+        start_res = client.post("/api/pair/start", json={"deviceName": "Living Room TV"})
+        assert start_res.status_code == 200
+        pair_data = start_res.json()
+        assert len(pair_data["userCode"]) == 6
+
+        # Login via session cookie endpoint and approve pairing code
+        login_res = client.post("/api/auth/login", json={"password": "super-secret-pass"})
+        assert login_res.status_code == 200
+        approve_res = client.post("/api/pair/approve", json={"userCode": pair_data["userCode"]})
+        assert approve_res.status_code == 200
+        assert approve_res.json()["approved"] is True
+
+        # TV polls and obtains Bearer token
+        poll_res = client.get("/api/pair/poll", params={"device_code": pair_data["deviceCode"]})
+        assert poll_res.status_code == 200
+        poll_json = poll_res.json()
+        assert poll_json["status"] == "approved"
+        bearer = poll_json["token"]
+        device_id = poll_json["deviceId"]
+
+        # Fresh client without cookies authenticates via Bearer token
+        with TestClient(app) as tv_client:
+            hdrs = {"Authorization": f"Bearer {bearer}"}
+            post_res = tv_client.post(
+                "/api/v1/history",
+                headers=hdrs,
+                json=[
+                    {
+                        "id": "rec-1",
+                        "trackId": "ytm-abc123",
+                        "videoId": "abc123",
+                        "title": "Midnight City",
+                        "artist": "M83",
+                        "album": "Hurry Up, We're Dreaming",
+                        "genre": "Electronic",
+                        "durationMs": 243000,
+                        "startedAt": 1734150000000,
+                        "listenedMs": 210000,
+                        "completed": True,
+                        "skippedEarly": False,
+                        "source": "radio",
+                        "device": "android-tv",
+                    }
+                ],
+            )
+            assert post_res.status_code == 200
+            assert post_res.json()["saved"] == 1
+
+            hist_res = tv_client.get("/api/v1/history", headers=hdrs)
+            assert hist_res.status_code == 200
+            assert hist_res.json()["items"][0]["title"] == "Midnight City"
+
+        # Revoke device token from authenticated phone session and verify unauthenticated TV fails
+        del_dev = client.delete(f"/api/devices/{device_id}")
+        assert del_dev.status_code == 200
+        with TestClient(app) as unauth_tv:
+            assert unauth_tv.get("/api/history", headers={"Authorization": f"Bearer {bearer}"}).status_code == 401
+
+
+def test_track_radio_genre_continuity_and_egress_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    assert family_of("Dance Pop") == "pop"
+    assert family_of("Hip-Hop/Rap") == "hiphop"
+
+    class FakeRadioYTM:
+        def get_watch_playlist(self, videoId: str, radio: bool = True, limit: int = 25):
+            return {
+                "tracks": [
+                    {"videoId": "r1", "title": "Song A", "artists": [{"name": "Artist 1"}], "duration_seconds": 200},
+                    {"videoId": "r2", "title": "Song B", "artists": [{"name": "Artist 1"}], "duration_seconds": 205},
+                    {"videoId": "r3", "title": "Song C", "artists": [{"name": "Artist 1"}], "duration_seconds": 210},
+                    {"videoId": "r4", "title": "Song D (Karaoke Version)", "artists": [{"name": "Fake"}], "duration_seconds": 200},
+                    {"videoId": "r5", "title": "Song E", "artists": [{"name": "Artist 2"}], "duration_seconds": 198},
+                ]
+            }
+
+    monkeypatch.setattr(search_service, "get_ytmusic", lambda: FakeRadioYTM())
+    radio_out = asyncio.run(
+        get_track_radio("seedVid1", recent_artists=["Artist 1"], genre_family="pop", exclude_ids={"ytm-r2"})
+    )
+    titles = [t["title"] for t in radio_out["tracks"]]
+    assert "Song B" not in titles  # excluded
+    assert "Song D (Karaoke Version)" not in titles  # spam filtered
+    assert "Song A" in titles and "Song E" in titles
+
+    # Egress cap (P0-6b)
+    monkeypatch.setenv("DAILY_EGRESS_LIMIT_BYTES", "100")
+    _egress_state["day"] = time.strftime("%Y-%m-%d")
+    _egress_state["bytes"] = 150
+    assert egress_allowed() is False
+    _egress_state["bytes"] = 0

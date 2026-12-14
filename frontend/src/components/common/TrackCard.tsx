@@ -1,32 +1,39 @@
 import React from "react";
 import { Play, Pause } from "lucide-react";
 import { usePlayer } from "../../context/PlayerContext";
-import type { Track } from "../../types/music";
+import type { PlaySource, Track } from "../../types/music";
 import { Artwork } from "./Artwork";
 
 interface TrackCardProps {
   track: Track;
   queue?: Track[];
   subtitle?: string;
+  source?: PlaySource;
 }
 
-export const TrackCard: React.FC<TrackCardProps> = ({ track, queue, subtitle }) => {
-  const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
+export const TrackCard: React.FC<TrackCardProps> = ({
+  track,
+  queue,
+  subtitle,
+  source = "queue",
+}) => {
+  const { currentTrack, isPlaying, playTrack, togglePlay, isTvMode } = usePlayer();
   const isCurrent = currentTrack?.id === track.id;
 
   const handleClick = () => {
     if (isCurrent) {
       void togglePlay();
     } else {
-      void playTrack(track, queue);
+      void playTrack(track, queue, false, 0, source);
     }
   };
 
   return (
     <button
       type="button"
+      data-focusable
       onClick={handleClick}
-      className="group text-left w-full min-w-0 overflow-hidden focus:outline-none"
+      className="group text-left w-full min-w-0 overflow-hidden rounded-xl"
     >
       <div className="relative aspect-square rounded-xl overflow-hidden bg-zinc-200 dark:bg-zinc-900 shadow-md ring-1 ring-black/5 dark:ring-white/10">
         <Artwork
@@ -38,7 +45,9 @@ export const TrackCard: React.FC<TrackCardProps> = ({ track, queue, subtitle }) 
 
         <div
           className={`absolute inset-0 bg-black/25 flex items-end justify-end p-2.5 transition-opacity duration-200 ${
-            isCurrent ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+            isCurrent || isTvMode
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
           }`}
         >
           <span className="w-9 h-9 rounded-full bg-black/70 text-white flex items-center justify-center shadow-md">
@@ -52,13 +61,17 @@ export const TrackCard: React.FC<TrackCardProps> = ({ track, queue, subtitle }) 
       </div>
 
       <p
-        className={`mt-2 text-sm font-medium truncate ${
-          isCurrent ? "text-[#FA243C] dark:text-[#FA2D48]" : "text-zinc-900 dark:text-white"
+        className={`mt-2 font-medium truncate ${
+          isTvMode ? "text-lg" : "text-sm"
+        } ${
+          isCurrent
+            ? "text-[#FA243C] dark:text-[#FA2D48]"
+            : "text-zinc-900 dark:text-white"
         }`}
       >
         {track.title}
       </p>
-      <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+      <p className={`truncate text-zinc-500 dark:text-zinc-400 ${isTvMode ? "text-sm" : "text-xs"}`}>
         {subtitle ?? track.artist}
       </p>
     </button>
@@ -69,6 +82,7 @@ interface TrackRowProps {
   track: Track;
   index?: number;
   queue?: Track[];
+  source?: PlaySource;
 }
 
 function formatDuration(ms: number): string {
@@ -78,14 +92,20 @@ function formatDuration(ms: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({ track, index, queue }) => {
+export const TrackRow: React.FC<TrackRowProps> = ({
+  track,
+  index,
+  queue,
+  source = "queue",
+}) => {
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
   const isCurrent = currentTrack?.id === track.id;
 
   return (
     <button
       type="button"
-      onClick={() => (isCurrent ? void togglePlay() : void playTrack(track, queue))}
+      data-focusable
+      onClick={() => (isCurrent ? void togglePlay() : void playTrack(track, queue, false, 0, source))}
       className="w-full min-w-0 flex items-center gap-3 px-2 sm:px-3 py-2 rounded-xl hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition text-left group overflow-hidden"
     >
       {typeof index === "number" && (

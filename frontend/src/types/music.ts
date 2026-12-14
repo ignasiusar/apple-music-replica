@@ -1,6 +1,8 @@
 export type NavTab = "home" | "browse" | "radio" | "library" | "search" | "settings";
 
-export type LibrarySection = "playlists" | "artists" | "albums" | "songs" | "local";
+export type LibrarySection = "favorites" | "history" | "queue" | "local";
+
+export type PlaySource = "search" | "artist" | "album" | "radio" | "autoplay" | "queue" | "library";
 
 export interface Track {
   id: string;
@@ -13,15 +15,19 @@ export interface Track {
   artworkUrl: string;
   artworkUrlHD?: string;
   artworkUrlHiRes: string;
+  artworkTemplate?: string | null;
   proxiedArtworkUrl: string;
   previewUrl?: string | null;
   rawPreviewUrl?: string | null;
   durationMs: number;
   genre?: string | null;
+  genreFamily?: string | null;
+  reason?: string | null;
   releaseDate?: string | null;
   trackNumber?: number | null;
   explicit?: boolean;
   isLocal?: boolean;
+  isAutoplay?: boolean;
   audioBadge?: "Lossless" | "Dolby Atmos" | "High Quality Opus" | "Standard AAC" | "Data Saver · Auto" | "Preview AAC";
 }
 
@@ -149,8 +155,43 @@ export interface UnifiedSearchResponse {
 
 export interface RecommendationsResponse {
   seedArtist?: string | null;
+  genreFamily?: string | null;
   relatedArtists: ArtistItem[];
   tracks: Track[];
+}
+
+export interface RadioResponse {
+  tracks: Track[];
+  seedVideoId?: string;
+  genreFamily?: string | null;
+}
+
+export interface PlayRecord {
+  id: string;
+  trackId: string;
+  track: Track;
+  startedAt: number;
+  listenedMs: number;
+  durationMs: number;
+  completed: boolean;
+  skippedEarly: boolean;
+  source: PlaySource;
+  device?: string;
+}
+
+export interface RecommendationMetrics {
+  autoplayCount: number;
+  genreContinuityPct: number;
+  earlySkipRatePct: number;
+  repeatRatePct: number;
+  avgAutoplayStreak: number;
+}
+
+export interface PairedDevice {
+  deviceId: string;
+  name: string;
+  createdAt: number;
+  lastSeenAt: number;
 }
 
 export type PaletteColors = [string, string, string, string, string];

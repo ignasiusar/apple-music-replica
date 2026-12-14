@@ -15,6 +15,7 @@ import { DEFAULT_PALETTE, extractPaletteFromImage } from "../engine/colorExtract
 import { fetchArtistProfile } from "../services/api";
 import type { ArtistItem, ArtistProfile, ArtistRelease, PaletteColors } from "../types/music";
 import { Artwork } from "../components/common/Artwork";
+import { Skeleton, SkeletonTrackRow } from "../components/common/Skeleton";
 
 interface ArtistDetailViewProps {
   artist: ArtistItem;
@@ -114,12 +115,18 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
         }}
       >
         {/* Atmospheric Wide Banner Texture when available */}
-        {bannerSrc && (
+        {(profile?.bannerUrl || profile?.proxiedBannerUrl) && (
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-cover bg-center opacity-25 mix-blend-luminosity pointer-events-none"
-            style={{ backgroundImage: `url(${bannerSrc})` }}
-          />
+            className="absolute inset-0 opacity-25 mix-blend-luminosity pointer-events-none"
+          >
+            <Artwork
+              urls={[profile?.bannerUrl, profile?.proxiedBannerUrl]}
+              alt=""
+              className="w-full h-full object-cover"
+              eager
+            />
+          </div>
         )}
         <div
           aria-hidden="true"
@@ -229,10 +236,10 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({ artist, onBa
       <div className="max-w-6xl mx-auto px-4 sm:px-10 space-y-10 pt-2 overflow-x-hidden">
         {loading ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            <div className="lg:col-span-4 h-44 rounded-2xl bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
-            <div className="lg:col-span-8 space-y-3">
+            <Skeleton className="lg:col-span-4 h-44 rounded-2xl" />
+            <div className="lg:col-span-8 space-y-2">
               {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="h-12 rounded-xl bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
+                <SkeletonTrackRow key={i} />
               ))}
             </div>
           </div>

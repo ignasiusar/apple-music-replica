@@ -9,6 +9,7 @@ import {
 } from "../services/api";
 import type { CollectionSummary, Track } from "../types/music";
 import { Artwork } from "../components/common/Artwork";
+import { SkeletonTrackRow } from "../components/common/Skeleton";
 import { TrackRow } from "../components/common/TrackCard";
 
 interface CollectionDetailViewProps {
@@ -136,9 +137,9 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
       </div>
 
       {loading ? (
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {Array.from({ length: 8 }).map((_, i) => (
-            <div key={i} className="h-14 rounded-xl bg-zinc-100 dark:bg-zinc-900 animate-pulse" />
+            <SkeletonTrackRow key={i} />
           ))}
         </div>
       ) : tracks.length === 0 ? (

@@ -5,6 +5,7 @@ import { usePlaybackTime } from "../../context/PlayerContext";
 import { audioEngine } from "../../engine/audioEngine";
 import { findActiveLyricIndex, getSeekTimeForLyric } from "../../engine/lrcParser";
 import type { LyricNode, LyricsResponse } from "../../types/music";
+import { Skeleton } from "../common/Skeleton";
 
 interface SyncedLyricsProps {
   nodes: LyricNode[];
@@ -120,10 +121,10 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
     return (
       <div className="h-full flex flex-col justify-center gap-5 px-4 sm:px-8">
         {[0.68, 0.86, 0.54, 0.78, 0.6].map((w, idx) => (
-          <div
+          <Skeleton
             key={idx}
-            className="h-7 rounded-xl bg-white/10 animate-pulse"
-            style={{ width: `${w * 100}%` }}
+            className="h-7 rounded-xl !bg-white/15"
+            style={{ width: `${Math.round(w * 100)}%` }}
           />
         ))}
       </div>
@@ -286,7 +287,13 @@ export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({
                   : "text-white/85 font-semibold"
               }`}
             >
-              <span className="text-2xl sm:text-[1.75rem] lg:text-[2rem] leading-[1.26] tracking-[-0.02em] flex flex-wrap gap-x-[0.28em]">
+              <span
+                className={`leading-[1.24] tracking-[-0.02em] flex flex-wrap gap-x-[0.28em] ${
+                  isActive
+                    ? "text-[1.75rem] sm:text-[2rem] lg:text-[2.15rem]"
+                    : "text-2xl sm:text-[1.65rem] lg:text-[1.85rem]"
+                }`}
+              >
                 {node.words.length > 0
                   ? node.words.map((word, wIdx) => {
                       const wordSpan = Math.max(0.08, word.endTime - word.startTime);
